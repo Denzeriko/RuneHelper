@@ -12,6 +12,7 @@
 #include "items/ItemText.h"
 #include "ocr/LootParser.h"
 #include "price/ResolvedPrice.h"
+#include "recipes/RecipeDatabase.h"
 #include "platform/CursorPosition.h"
 #include "platform/GameFocus.h"
 #include "ui/OverlayIcons.h"
@@ -115,6 +116,19 @@ void CurrencyPriceFeature::Tick()
     }
 }
 
+ResolvedPrice CurrencyPriceFeature::ResolveCopiedName(const std::string& name)
+{
+    if (const auto translated = translations_.FindBest(name, 100))
+    {
+        ResolvedPrice price = prices_.Resolve(translated->name, 1);
+
+        if (price.unitEx && price.confidence >= kTrustedMatchConfidence)
+            return price;
+    }
+
+    return prices_.Resolve(name, 1);
+}
+
 void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfig& config)
 {
     if (!config.currencyClipboardPriceEnabled)
@@ -152,14 +166,28 @@ void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfi
     diagnostic.base = item->base;
     diagnostic.quantity = StackQuantity(*item);
 
-    ResolvedPrice price = prices_.Resolve(item->name, 1);
+    if (translationLanguage_ != config.gameLanguage)
+    {
+        translationLanguage_ = config.gameLanguage;
+        translations_ = {};
+
+        if (translationLanguage_ != "en")
+        {
+            RecipeDatabase recipes;
+
+            if (recipes.Load())
+                translations_ = recipes.Translations(translationLanguage_);
+        }
+    }
+
+    ResolvedPrice price = ResolveCopiedName(item->name);
     bool trustedMatch = price.unitEx && price.confidence >= kTrustedMatchConfidence;
     bool matchedByBase = false;
     ResolvedPrice basePrice;
 
     if (!trustedMatch && !item->base.empty())
     {
-        basePrice = prices_.Resolve(item->base, 1);
+        basePrice = ResolveCopiedName(item->base);
 
         if (basePrice.unitEx && basePrice.confidence >= kTrustedMatchConfidence)
         {

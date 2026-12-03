@@ -1,5 +1,6 @@
 #include "platform/UIBackend.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <string>
@@ -25,6 +26,9 @@ struct UIBackend::Impl
     bool running = false;
     std::chrono::steady_clock::time_point lastFrame{};
 
+    float styledScale = 0.0f;
+
+    void ApplyScale();
     void DispatchHotkeyAction(HotkeyAction action);
 };
 
@@ -136,6 +140,37 @@ UIBackend::~UIBackend()
     Shutdown();
 }
 
+void UIBackend::Impl::ApplyScale()
+{
+    float xScale = 1.0f;
+    float yScale = 1.0f;
+    glfwGetWindowContentScale(window, &xScale, &yScale);
+    const float scale = std::max(1.0f, std::max(xScale, yScale));
+
+    if (scale == styledScale)
+        return;
+
+    ImGuiStyle& style = ImGui::GetStyle();
+    style = ImGuiStyle();
+    ImGui::StyleColorsDark();
+    ImGuiStyleSetup::ApplyRuneHelperStyle();
+    style.ScaleAllSizes(scale);
+
+    ImGuiIO& io = ImGui::GetIO();
+#if IMGUI_VERSION_NUM >= 19200
+    style.FontScaleDpi = scale;
+#else
+    io.FontGlobalScale = scale;
+#endif
+    io.MouseDrawCursor = glfwGetPlatform() == GLFW_PLATFORM_WAYLAND && scale > 1.0f;
+    style.MouseCursorScale = scale;
+
+    if (styledScale == 0.0f && scale > 1.0f)
+        glfwSetWindowSize(window, static_cast<int>(UIDraw::kWindowWidth * scale), static_cast<int>(UIDraw::kWindowHeight * scale));
+
+    styledScale = scale;
+}
+
 bool UIBackend::Init(UIManager* manager)
 {
     impl_->manager = manager;
@@ -182,9 +217,7 @@ bool UIBackend::Init(UIManager* manager)
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
 
-    ImGui::StyleColorsDark();
-
-    ImGuiStyleSetup::ApplyRuneHelperStyle();
+    impl_->styledScale = 0.0f;
     ImGuiStyleSetup::AddFonts();
 
     if (!ImGui_ImplGlfw_InitForOpenGL(impl_->window, true))
@@ -272,6 +305,7 @@ bool UIBackend::BeginFrame()
 
     impl_->lastFrame = now;
 
+    impl_->ApplyScale();
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();

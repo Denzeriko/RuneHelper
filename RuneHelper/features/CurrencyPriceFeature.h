@@ -42,7 +42,11 @@ public:
     void DrawDebug(UIManager& manager) override;
 
 private:
+    ResolvedPrice ResolveCopiedName(const std::string& name);
+
     PriceService& prices_;
+    std::string translationLanguage_;
+    NameMatcher translations_;
     ConfigManager* configManager_ = nullptr;
     std::string itemName_;
     std::string itemBase_;

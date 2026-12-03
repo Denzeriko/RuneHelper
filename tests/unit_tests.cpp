@@ -372,6 +372,10 @@ void TestLocalizedNames()
     const Recipe* legacy = database.FindRecipe("Наследие Альдура", 1);
     Check(legacy && legacy->output == "Aldur's Legacy", "a recipe is found by its Russian name");
 
+    const NameMatcher russianNames = database.Translations("ru");
+    const auto divine = russianNames.FindBest("Божественная сфера", 100);
+    Check(divine && divine->name == "Divine Orb", "the Russian Divine Orb name resolves with exact clipboard matching");
+
     const NameMatcher koreanNames = database.Translations("ko");
     Check(!koreanNames.Empty(), "Korean names load from the embedded database");
 
