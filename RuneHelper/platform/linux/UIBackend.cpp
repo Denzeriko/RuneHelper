@@ -162,7 +162,11 @@ void UIBackend::Impl::ApplyScale()
 #else
     io.FontGlobalScale = scale;
 #endif
+#if defined(GLFW_PLATFORM_WAYLAND)
     io.MouseDrawCursor = glfwGetPlatform() == GLFW_PLATFORM_WAYLAND && scale > 1.0f;
+#elif defined(RUNEHELPER_LINUX_WAYLAND)
+    io.MouseDrawCursor = scale > 1.0f;
+#endif
     style.MouseCursorScale = scale;
 
     if (styledScale == 0.0f && scale > 1.0f)
