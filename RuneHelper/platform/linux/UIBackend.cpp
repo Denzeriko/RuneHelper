@@ -39,17 +39,6 @@ namespace
 {
 constexpr int kUnfocusedFrameIntervalMs = 100;
 
-bool UsesWayland()
-{
-#if defined(GLFW_PLATFORM_WAYLAND)
-    return glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
-#elif defined(RUNEHELPER_LINUX_WAYLAND)
-    return true;
-#else
-    return false;
-#endif
-}
-
 std::string UpperAscii(std::string text)
 {
     for (char& ch : text)
@@ -181,8 +170,18 @@ void UIBackend::Impl::ApplyScale()
     style.FontScaleDpi = scale;
 #else
     io.FontGlobalScale = scale;
+
+    // Rebuild the font atlas to avoid blurry scaled text.
+    if (scale != styledScale)
+    {
+        ImGui_ImplOpenGL3_DestroyFontsTexture();
+        io.FontDefault = nullptr;
+        io.Fonts->Clear();
+        ImGuiStyleSetup::AddFonts(scale);
+        ImGui_ImplOpenGL3_CreateFontsTexture();
+    }
 #endif
-    io.MouseDrawCursor = scale > 1.0f && (manual || UsesWayland());
+    io.MouseDrawCursor = false;
     style.MouseCursorScale = scale;
 
     ResizeForScale(scale);
