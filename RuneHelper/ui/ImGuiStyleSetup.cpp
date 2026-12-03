@@ -77,7 +77,7 @@ void ImGuiStyleSetup::ApplyRuneHelperStyle()
     style.FrameBorderSize = 1.0f;
 }
 
-void ImGuiStyleSetup::AddFonts()
+void ImGuiStyleSetup::AddFonts(float rasterizerDensity)
 {
     ImGuiIO& io = ImGui::GetIO();
     const std::filesystem::path font = FindSystemFont();
@@ -85,6 +85,7 @@ void ImGuiStyleSetup::AddFonts()
 
     ImFontConfig config;
     config.SizePixels = kBaseFontSize;
+    config.RasterizerDensity = rasterizerDensity;
 
     if (font.empty() || !io.Fonts->AddFontFromFileTTF(PathToUtf8(font).c_str(), kBaseFontSize, &config, kBaseRanges))
     {

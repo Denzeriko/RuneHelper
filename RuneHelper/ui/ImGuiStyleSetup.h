@@ -9,5 +9,5 @@ inline constexpr float kBaseFontSize = 13.0f;
 #endif
 
 void ApplyRuneHelperStyle();
-void AddFonts();
+void AddFonts(float rasterizerDensity = 1.0f);
 }
