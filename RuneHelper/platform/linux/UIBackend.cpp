@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <string>
 
 #include <GLFW/glfw3.h>
@@ -27,14 +28,27 @@ struct UIBackend::Impl
     std::chrono::steady_clock::time_point lastFrame{};
 
     float styledScale = 0.0f;
+    int appliedUiScalePercent = kSystemUiScale;
 
     void ApplyScale();
+    void ResizeForScale(float scale) const;
     void DispatchHotkeyAction(HotkeyAction action);
 };
 
 namespace
 {
 constexpr int kUnfocusedFrameIntervalMs = 100;
+
+bool UsesWayland()
+{
+#if defined(GLFW_PLATFORM_WAYLAND)
+    return glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
+#elif defined(RUNEHELPER_LINUX_WAYLAND)
+    return true;
+#else
+    return false;
+#endif
+}
 
 std::string UpperAscii(std::string text)
 {
@@ -142,12 +156,18 @@ UIBackend::~UIBackend()
 
 void UIBackend::Impl::ApplyScale()
 {
-    float xScale = 1.0f;
-    float yScale = 1.0f;
-    glfwGetWindowContentScale(window, &xScale, &yScale);
-    const float scale = std::max(1.0f, std::max(xScale, yScale));
+    const int percent = manager->ConfigDraft().uiScalePercent;
+    const bool manual = percent != kSystemUiScale;
+    float scale = percent / 100.0f;
+    if (!manual)
+    {
+        float xScale = 1.0f;
+        float yScale = 1.0f;
+        glfwGetWindowContentScale(window, &xScale, &yScale);
+        scale = std::max({ 1.0f, xScale, yScale });
+    }
 
-    if (scale == styledScale)
+    if (scale == styledScale && percent == appliedUiScalePercent)
         return;
 
     ImGuiStyle& style = ImGui::GetStyle();
@@ -162,17 +182,28 @@ void UIBackend::Impl::ApplyScale()
 #else
     io.FontGlobalScale = scale;
 #endif
-#if defined(GLFW_PLATFORM_WAYLAND)
-    io.MouseDrawCursor = glfwGetPlatform() == GLFW_PLATFORM_WAYLAND && scale > 1.0f;
-#elif defined(RUNEHELPER_LINUX_WAYLAND)
-    io.MouseDrawCursor = scale > 1.0f;
-#endif
+    io.MouseDrawCursor = scale > 1.0f && (manual || UsesWayland());
     style.MouseCursorScale = scale;
 
-    if (styledScale == 0.0f && scale > 1.0f)
-        glfwSetWindowSize(window, static_cast<int>(UIDraw::kWindowWidth * scale), static_cast<int>(UIDraw::kWindowHeight * scale));
-
+    ResizeForScale(scale);
     styledScale = scale;
+    appliedUiScalePercent = percent;
+}
+
+void UIBackend::Impl::ResizeForScale(float scale) const
+{
+    const float ratio = scale / (styledScale == 0.0f ? 1.0f : styledScale);
+    if (ratio == 1.0f || glfwGetWindowAttrib(window, GLFW_MAXIMIZED))
+        return;
+
+    int width = 0;
+    int height = 0;
+    glfwGetWindowSize(window, &width, &height);
+    glfwSetWindowSize(
+        window,
+        std::max(1, static_cast<int>(std::lround(width * ratio))),
+        std::max(1, static_cast<int>(std::lround(height * ratio)))
+    );
 }
 
 bool UIBackend::Init(UIManager* manager)

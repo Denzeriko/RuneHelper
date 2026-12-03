@@ -520,11 +520,47 @@ bool DrawLeague(UIManager& ui)
     return changed;
 }
 
+#ifndef _WIN32
+std::string UiScaleLabel(int percent)
+{
+    return percent == kSystemUiScale ? "System default" : std::to_string(percent) + "%";
+}
+
+bool DrawUiScale(AppConfig& config)
+{
+    UiWidgets::Section("INTERFACE");
+    UiWidgets::Field("UI scale");
+    const std::string current = UiScaleLabel(config.uiScalePercent);
+    if (!ImGui::BeginCombo("##ui_scale", current.c_str()))
+        return false;
+
+    bool changed = false;
+    for (const int percent : kUiScalePercentages)
+    {
+        const bool selected = config.uiScalePercent == percent;
+        if (ImGui::Selectable(UiScaleLabel(percent).c_str(), selected) && !selected)
+        {
+            config.uiScalePercent = percent;
+            changed = true;
+        }
+        if (selected)
+            ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+    return changed;
+}
+#endif
+
 bool DrawGeneralSettings(UIManager& ui)
 {
     AppConfig& config = ui.ConfigDraft();
+    bool changed = false;
+#ifndef _WIN32
+    changed = DrawUiScale(config);
+    UiWidgets::Divider();
+#endif
     UiWidgets::Section("MARKET DATA");
-    bool changed = DrawLeague(ui);
+    changed |= DrawLeague(ui);
     UiWidgets::Field("Refresh interval");
     const std::string interval = std::to_string(config.priceRefreshMinutes) + " minutes";
     if (ImGui::BeginCombo("##refresh", interval.c_str()))

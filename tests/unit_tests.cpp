@@ -138,6 +138,15 @@ void TestConfigClamps()
     AppConfig small;
     small.overlayFontSize = 1;
     CheckEqual(Normalized(small).overlayFontSize, 8, "the font size clamps to the minimum");
+
+    for (const int percent : kUiScalePercentages)
+    {
+        small.uiScalePercent = percent;
+        CheckEqual(Normalized(small).uiScalePercent, percent, "a supported UI scale is preserved");
+    }
+
+    small.uiScalePercent = 130;
+    CheckEqual(Normalized(small).uiScalePercent, kSystemUiScale, "an unknown UI scale falls back to system scaling");
 }
 
 void TestLootParser()
@@ -551,6 +560,7 @@ void TestConfigLoadMalformed()
         Check(values.overlayIcons, "a config written before the icon switch shows currency icons");
         Check(values.autoPriceColors, "a config written before automatic colors uses them");
         Check(values.pauseWhenGameInactive, "a config written before the pause switch pauses with the game");
+        CheckEqual(values.uiScalePercent, kSystemUiScale, "a config written before UI scaling follows the system");
     }
 
     for (const char* text : { "null", "[1, 2]", "{broken" })
@@ -586,13 +596,20 @@ void TestConfigSaveLoad()
 
     {
         ConfigManager manager;
-        manager.Update([](AppConfig& config) { config.overlayIcons = false; });
+        manager.Update(
+            [](AppConfig& config)
+            {
+                config.overlayIcons = false;
+                config.uiScalePercent = 175;
+            }
+        );
         manager.Flush();
     }
 
     ConfigManager manager;
     Check(manager.Load(), "a saved config loads");
     Check(!manager.Snapshot().overlayIcons, "the currency icon switch survives a restart");
+    CheckEqual(manager.Snapshot().uiScalePercent, 175, "a manual UI scale survives a restart");
 }
 
 void TestRecipeDatabaseDownloadWithoutNames()

@@ -164,6 +164,9 @@ void ConfigManager::Normalize(AppConfig& config)
 
     if (!knownLanguage)
         config.gameLanguage = std::string(kGameLanguages.front().code);
+
+    if (std::ranges::find(kUiScalePercentages, config.uiScalePercent) == kUiScalePercentages.end())
+        config.uiScalePercent = kSystemUiScale;
 }
 
 nlohmann::json ConfigManager::FeatureSettings(const std::string& feature) const
@@ -252,6 +255,7 @@ bool ConfigManager::Load()
     config_.priceLeague = JsonValue(j, "priceLeague", config_.priceLeague);
     config_.gameLanguage = JsonValue(j, "gameLanguage", config_.gameLanguage);
     config_.pauseWhenGameInactive = JsonValue(j, "pauseWhenGameInactive", config_.pauseWhenGameInactive);
+    config_.uiScalePercent = JsonValue(j, "uiScalePercent", config_.uiScalePercent);
 
     Normalize(config_);
 
@@ -309,6 +313,7 @@ bool ConfigManager::Save() const
     j["priceLeague"] = config.priceLeague;
     j["gameLanguage"] = config.gameLanguage;
     j["pauseWhenGameInactive"] = config.pauseWhenGameInactive;
+    j["uiScalePercent"] = config.uiScalePercent;
 
     return WriteFileAtomic(GetConfigPath(), j.dump(4));
 }

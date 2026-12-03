@@ -29,6 +29,8 @@ inline constexpr int kMaxCurrencyPriceFontSize = 48;
 inline constexpr int kMinPriceRefreshMinutes = 5;
 inline constexpr int kMaxPriceRefreshMinutes = 360;
 inline constexpr std::string_view kDefaultPriceLeague = "Forbidden Rites";
+inline constexpr int kSystemUiScale = 0;
+inline constexpr std::array kUiScalePercentages = { kSystemUiScale, 100, 125, 150, 175, 200 };
 
 enum class PriceUnit
 {
@@ -80,6 +82,7 @@ struct AppConfig
     std::string gameLanguage = "en";
 
     bool pauseWhenGameInactive = true;
+    int uiScalePercent = kSystemUiScale;
 
     bool operator==(const AppConfig&) const = default;
 };
