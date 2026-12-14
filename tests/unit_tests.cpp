@@ -82,14 +82,15 @@ void TestConfigLeagues()
         return Normalized(config).priceLeague;
     };
 
-    CheckEqual(league("Forbidden Rites"), "Forbidden Rites", "a known league survives");
+    CheckEqual(league("Conquerors of Wraeclast"), "Conquerors of Wraeclast", "the current league survives");
+    CheckEqual(league("Forbidden Rites"), "Forbidden Rites", "a configured previous league survives");
     CheckEqual(league("Standard"), "Standard", "Standard survives");
     CheckEqual(league("Hardcore Runes of Aldur"), "HC Runes of Aldur", "the old name still migrates");
     CheckEqual(league("Rise of the Abyssal"), "Rise of the Abyssal", "an unknown league survives");
     CheckEqual(league("HC Rise of the Abyssal"), "HC Rise of the Abyssal", "an unknown hardcore league survives");
     CheckEqual(league("  Padded League  "), "Padded League", "surrounding spaces are trimmed");
-    CheckEqual(league(""), "Forbidden Rites", "an empty league falls back");
-    CheckEqual(league("   "), "Forbidden Rites", "a blank league falls back");
+    CheckEqual(league(""), kDefaultPriceLeague, "an empty league falls back");
+    CheckEqual(league("   "), kDefaultPriceLeague, "a blank league falls back");
     CheckEqual(league("Bad\nLeague\tName"), "BadLeagueName", "control characters are dropped");
     CheckEqual(static_cast<int>(league(std::string(200, 'x')).size()), 64, "a long league is capped");
 }
@@ -555,7 +556,7 @@ void TestConfigLoadMalformed()
         CheckEqual(values.regionX, 0, "a string region keeps the default");
         CheckEqual(values.regionY, 7, "a well-typed field next to it is read");
         Check(values.ocrEnabled, "a string boolean keeps the default");
-        CheckEqual(values.priceLeague, "Forbidden Rites", "a null league keeps the default");
+        CheckEqual(values.priceLeague, kDefaultPriceLeague, "a null league keeps the default");
         CheckEqual(values.overlayFontSize, 30, "the font size is read");
         Check(values.overlayIcons, "a config written before the icon switch shows currency icons");
         Check(values.autoPriceColors, "a config written before automatic colors uses them");
@@ -723,6 +724,14 @@ void TestPoeNinjaParsing()
     Check(good.complete, "a well formed category is complete");
     CheckEqual(static_cast<int>(good.items.size()), 1, "a null primaryValue is skipped");
     Check(good.items.count("Runic Alloy") == 1 && good.items.at("Runic Alloy").ex == 200.0, "the price is converted to exalted");
+
+    const PriceTable hardcore = parse(
+        R"({"core": {"primary": "exalted", "rates": {"divine": 0.02}}, "items": [{"id": "a", "name": "Runic Alloy"}],)"
+        R"( "lines": [{"id": "a", "primaryValue": 2.5}]})"
+    );
+    Check(hardcore.complete, "a category priced in exalted is complete");
+    Check(hardcore.divineToEx == 50.0, "the divine rate is derived from the rate per exalted");
+    Check(hardcore.items.contains("Runic Alloy") && hardcore.items.at("Runic Alloy").ex == 2.5, "the exalted price is kept");
 
     struct Case
     {

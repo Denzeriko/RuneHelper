@@ -28,7 +28,7 @@ inline constexpr int kMinCurrencyPriceFontSize = 8;
 inline constexpr int kMaxCurrencyPriceFontSize = 48;
 inline constexpr int kMinPriceRefreshMinutes = 5;
 inline constexpr int kMaxPriceRefreshMinutes = 360;
-inline constexpr std::string_view kDefaultPriceLeague = "Forbidden Rites";
+inline constexpr char kDefaultPriceLeague[] = "Conquerors of Wraeclast";
 inline constexpr int kSystemUiScale = 0;
 inline constexpr std::array kUiScalePercentages = { kSystemUiScale, 100, 125, 150, 175, 200 };
 

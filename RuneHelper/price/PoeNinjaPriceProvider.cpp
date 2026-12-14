@@ -262,17 +262,23 @@ PriceTable PoeNinjaPriceProvider::ParseCategoryDump(const json& j)
         return result;
     }
 
+    const std::string primary = JsonValue(*core, "primary", "divine");
     const auto rates = core->find("rates");
-    const double divineToEx = rates == core->end() ? 0.0 : JsonValue(*rates, "exalted", 0.0);
-
-    if (divineToEx <= 0.0)
+    if (rates == core->end() || !rates->is_object())
     {
-        LOG_ERROR("PoeNinjaPriceProvider::ParseCategoryDump() invalid exalted rate");
-        result.complete = false;
-        return result;
+        LOG_ERROR("PoeNinjaPriceProvider::ParseCategoryDump() missing exchange rates");
+        return FailedTable();
     }
 
-    result.divineToEx = divineToEx;
+    const double exPerPrimary = primary == "exalted" ? 1.0 : JsonValue(*rates, "exalted", 0.0);
+    const double divinePerPrimary = primary == "divine" ? 1.0 : JsonValue(*rates, "divine", 0.0);
+    if (exPerPrimary <= 0.0 || divinePerPrimary <= 0.0)
+    {
+        LOG_ERROR("PoeNinjaPriceProvider::ParseCategoryDump() invalid exchange rates");
+        return FailedTable();
+    }
+
+    result.divineToEx = exPerPrimary / divinePerPrimary;
 
     std::unordered_map<std::string, std::string> idToName;
     idToName.reserve(items->size());
@@ -304,7 +310,7 @@ PriceTable PoeNinjaPriceProvider::ParseCategoryDump(const json& j)
         if (primaryValue <= 0.0)
             continue;
 
-        result.items[it->second] = PriceInfo{ primaryValue * divineToEx };
+        result.items[it->second] = PriceInfo{ primaryValue * exPerPrimary };
     }
 
     LOG_INFO("PoeNinjaPriceProvider::ParseCategoryDump() parsed prices: " + std::to_string(result.items.size()));
