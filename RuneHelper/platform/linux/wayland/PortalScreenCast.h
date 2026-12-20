@@ -17,6 +17,7 @@ public:
     bool Start(std::string& restoreToken);
     void Stop();
     bool IsRunning() const;
+    bool HasFailed() const;
 
     void Cancel();
     bool Cancelled() const;

@@ -64,3 +64,10 @@ jobs:
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Test Wayland format negotiation
+        if: matrix.backend == 'wayland'
+        run: |
+          cmake -S . -B build -DRUNEHELPER_BUILD_TESTS=ON
+          cmake --build build --target portal_video_format
+          ctest --test-dir build -R '^portal_video_format$' --output-on-failure

@@ -340,34 +340,37 @@ PortalRetry& Retry()
     return retry;
 }
 
-bool StartPortal(PortalScreenCast& portal)
+void PausePortal(PortalScreenCast& portal)
 {
-    PortalRetry& retry = Retry();
-
-    if (std::chrono::steady_clock::now() < retry.notBefore)
-        return false;
-
-    std::string token = LoadRestoreToken();
-
-    if (portal.Start(token))
-    {
-        retry.delay = {};
-        SaveRestoreToken(token);
-        return true;
-    }
-
     const bool cancelled = portal.Cancelled();
     portal.Stop();
 
     if (cancelled)
-        return false;
+        return;
 
+    PortalRetry& retry = Retry();
     retry.delay = std::clamp(retry.delay * 2, kFirstPortalRetry, kMaxPortalRetry);
     retry.notBefore = std::chrono::steady_clock::now() + retry.delay;
 
     LOG_ERROR(
         "Portal screencast: capture is paused, the next attempt to start it is in " + std::to_string(retry.delay.count()) + " s"
     );
+}
+
+bool StartPortal(PortalScreenCast& portal)
+{
+    if (std::chrono::steady_clock::now() < Retry().notBefore)
+        return false;
+
+    std::string token = LoadRestoreToken();
+
+    if (portal.Start(token))
+    {
+        SaveRestoreToken(token);
+        return true;
+    }
+
+    PausePortal(portal);
     return false;
 }
 
@@ -375,12 +378,23 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
 {
     PortalScreenCast& portal = Portal();
 
-    if (stop.stop_requested() || (!portal.IsRunning() && !StartPortal(portal)))
+    if (stop.stop_requested())
+        return {};
+
+    if (portal.HasFailed())
+    {
+        PausePortal(portal);
+        return {};
+    }
+
+    if (!portal.IsRunning() && !StartPortal(portal))
         return {};
 
     cv::Mat frame;
 
-    for (int attempt = 0; attempt < kFrameWaitAttempts && frame.empty() && !portal.Cancelled() && !stop.stop_requested(); ++attempt)
+    for (int attempt = 0;
+         attempt < kFrameWaitAttempts && frame.empty() && !portal.HasFailed() && !portal.Cancelled() && !stop.stop_requested();
+         ++attempt)
     {
         frame = portal.LatestFrame();
 
@@ -388,11 +402,19 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
             std::this_thread::sleep_for(kFrameWaitStep);
     }
 
+    if (portal.HasFailed())
+    {
+        PausePortal(portal);
+        return {};
+    }
+
     if (frame.empty())
     {
         LOG_ERROR("Portal screencast: no frame arrived from the stream");
         return {};
     }
+
+    Retry() = {};
 
     cv::Point origin = portal.FramePosition();
     cv::Size logical = portal.FrameLogicalSize();

@@ -119,6 +119,15 @@ add_custom_target(runehelper_tests
     DEPENDS ocr_golden ocr_robustness ocr_row_cache ocr_rune_tiles unit_tests ocr_service_cancel update_checker price_cache
 )
 
+if(RUNEHELPER_LINUX_BACKEND STREQUAL "wayland")
+    add_executable(portal_video_format platform/portal_video_format.cpp)
+    target_include_directories(portal_video_format PRIVATE "${CMAKE_SOURCE_DIR}/RuneHelper")
+    target_compile_options(portal_video_format PRIVATE ${RUNEHELPER_WARNINGS})
+    target_link_libraries(portal_video_format PRIVATE PkgConfig::PipeWire)
+    add_dependencies(runehelper_tests portal_video_format)
+    add_test(NAME portal_video_format COMMAND portal_video_format)
+endif()
+
 set(RUNEHELPER_BLESS_COMMANDS
     COMMAND ocr_golden
         "${CMAKE_SOURCE_DIR}/RuneHelper/resources/combinations.json"

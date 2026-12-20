@@ -1,5 +1,7 @@
 #include "PortalScreenCast.h"
 
+#include "PortalVideoFormat.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -26,6 +28,7 @@
 namespace
 {
 constexpr long long kFrameWantedWindowMs = 1000;
+constexpr long long kFrameIntervalMs = 1000 / PortalVideoFormat::kMaxProcessingFrameRate;
 
 long long NowMs()
 {
@@ -310,9 +313,11 @@ struct PortalScreenCast::Impl
     int pipewireFd = -1;
     std::atomic<bool> running{ false };
     std::atomic<bool> cancelled{ false };
+    std::atomic<bool> streamFailed{ false };
 
     std::mutex frameMutex;
     std::atomic<long long> frameWantedAtMs{ 0 };
+    long long lastFrameAtMs = 0;
     cv::Mat frame;
     cv::Point position{ 0, 0 };
     bool hasPosition = false;
@@ -347,8 +352,11 @@ void PortalScreenCast::Impl::Process(void* data)
     RunLoggingExceptions("Portal screencast process", [&] { static_cast<Impl*>(data)->OnProcess(); });
 }
 
-void PortalScreenCast::Impl::StateChanged(void*, pw_stream_state old, pw_stream_state state, const char* error)
+void PortalScreenCast::Impl::StateChanged(void* data, pw_stream_state old, pw_stream_state state, const char* error)
 {
+    if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED))
+        static_cast<Impl*>(data)->streamFailed = true;
+
     RunLoggingExceptions(
         "Portal screencast state_changed",
         [&]
@@ -391,7 +399,8 @@ void PortalScreenCast::Impl::OnParamChanged(std::uint32_t id, const spa_pod* par
 
     LOG_INFO(
         "Portal screencast: negotiated " + std::to_string(info.info.raw.size.width) + "x" + std::to_string(info.info.raw.size.height) +
-        " format " + std::to_string(static_cast<int>(info.info.raw.format))
+        " format " + std::to_string(static_cast<int>(info.info.raw.format)) + ", frame rate " +
+        std::to_string(info.info.raw.framerate.num) + "/" + std::to_string(info.info.raw.framerate.denom)
     );
 }
 
@@ -404,9 +413,13 @@ void PortalScreenCast::Impl::OnProcess()
 
     spa_buffer* spaBuffer = buffer->buffer;
 
-    const bool wanted = NowMs() - frameWantedAtMs.load() <= kFrameWantedWindowMs;
+    const long long now = NowMs();
+    const bool wanted = now - frameWantedAtMs.load() <= kFrameWantedWindowMs;
+    const spa_fraction rate = format.info.raw.framerate;
+    const bool highRate = rate.num > static_cast<std::uint64_t>(rate.denom) * PortalVideoFormat::kMaxProcessingFrameRate;
+    const bool due = !highRate || now - lastFrameAtMs >= kFrameIntervalMs;
 
-    if (wanted && spaBuffer->n_datas > 0)
+    if (wanted && due && spaBuffer->n_datas > 0)
     {
         const spa_data& data = spaBuffer->datas[0];
         const int width = static_cast<int>(format.info.raw.size.width);
@@ -432,6 +445,7 @@ void PortalScreenCast::Impl::OnProcess()
             {
                 std::lock_guard lock(frameMutex);
                 frame = converted;
+                lastFrameAtMs = now;
             }
         }
     }
@@ -449,6 +463,11 @@ PortalScreenCast::~PortalScreenCast()
 bool PortalScreenCast::IsRunning() const
 {
     return impl_->running.load();
+}
+
+bool PortalScreenCast::HasFailed() const
+{
+    return impl_->streamFailed.load();
 }
 
 void PortalScreenCast::Cancel()
@@ -545,39 +564,6 @@ bool CallAndWait(
 DBusMessage* NewScreenCastCall(const char* method)
 {
     return dbus_message_new_method_call(kPortalService, kPortalPath, kScreenCastInterface, method);
-}
-
-const spa_pod* RawVideoFormat(spa_pod_builder* builder)
-{
-    spa_rectangle sizeDefault{ 1920, 1080 };
-    spa_rectangle sizeMin{ 1, 1 };
-    spa_rectangle sizeMax{ 8192, 8192 };
-    spa_fraction rateDefault{ 10, 1 };
-    spa_fraction rateMin{ 0, 1 };
-    spa_fraction rateMax{ 15, 1 };
-
-    return static_cast<const spa_pod*>(spa_pod_builder_add_object(
-        builder,
-        SPA_TYPE_OBJECT_Format,
-        SPA_PARAM_EnumFormat,
-        SPA_FORMAT_mediaType,
-        SPA_POD_Id(SPA_MEDIA_TYPE_video),
-        SPA_FORMAT_mediaSubtype,
-        SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-        SPA_FORMAT_VIDEO_format,
-        SPA_POD_CHOICE_ENUM_Id(
-            5,
-            SPA_VIDEO_FORMAT_BGRx,
-            SPA_VIDEO_FORMAT_BGRx,
-            SPA_VIDEO_FORMAT_RGBx,
-            SPA_VIDEO_FORMAT_BGRA,
-            SPA_VIDEO_FORMAT_RGBA
-        ),
-        SPA_FORMAT_VIDEO_size,
-        SPA_POD_CHOICE_RANGE_Rectangle(&sizeDefault, &sizeMin, &sizeMax),
-        SPA_FORMAT_VIDEO_framerate,
-        SPA_POD_CHOICE_RANGE_Fraction(&rateDefault, &rateMin, &rateMax)
-    ));
 }
 }
 
@@ -801,15 +787,15 @@ bool PortalScreenCast::Impl::ConnectStream(dbus_uint32_t nodeId)
     std::uint8_t podBuffer[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(podBuffer, sizeof(podBuffer));
 
-    const spa_pod* params[1] = { RawVideoFormat(&builder) };
+    auto params = PortalVideoFormat::BuildParams(&builder);
 
     const int connectResult = pw_stream_connect(
         stream,
         PW_DIRECTION_INPUT,
         nodeId,
         static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS),
-        params,
-        1
+        params.data(),
+        static_cast<std::uint32_t>(params.size())
     );
 
     pw_thread_loop_unlock(loop);
@@ -933,6 +919,8 @@ void PortalScreenCast::Stop()
     }
 
     impl_->frameWantedAtMs = 0;
+    impl_->lastFrameAtMs = 0;
+    impl_->streamFailed = false;
     impl_->position = {};
     impl_->hasPosition = false;
     impl_->logicalSize = {};
