@@ -29,8 +29,10 @@ void LogXwaylandHint()
     if (!wayland || !*wayland)
         return;
 
-    LOG_ERROR("This looks like Xwayland: the X11 build cannot capture the screen on a Wayland compositor. "
-              "Use the Wayland build of RuneHelper instead.");
+    LOG_ERROR(
+        "This looks like Xwayland: the X11 build cannot capture the screen on a Wayland compositor. "
+        "Use the Wayland build of RuneHelper instead."
+    );
 }
 
 int TrapXCaptureError(Display*, XErrorEvent* error)
@@ -422,6 +424,8 @@ cv::Mat CaptureRegion(const cv::Rect& region, const std::stop_token& stop)
 
     return result;
 }
+
+void SuspendCapture() {}
 
 void CancelCapture() {}
 

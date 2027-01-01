@@ -140,11 +140,13 @@ bool MapCheckFeature::Init(ConfigManager& configManager)
                 std::abs(value) > 1000000.0 || comparison < 0 || static_cast<std::size_t>(comparison) >= std::size(kComparisons))
                 continue;
 
-            numericRules_.push_back({ pattern,
-                                      target == "property" ? MapRuleTarget::Property : MapRuleTarget::Modifier,
-                                      list == "blacklist" ? MapRuleList::Blacklist : MapRuleList::Whitelist,
-                                      static_cast<MapComparison>(comparison),
-                                      value });
+            numericRules_.push_back(
+                { pattern,
+                  target == "property" ? MapRuleTarget::Property : MapRuleTarget::Modifier,
+                  list == "blacklist" ? MapRuleList::Blacklist : MapRuleList::Whitelist,
+                  static_cast<MapComparison>(comparison),
+                  value }
+            );
         }
     }
 
@@ -226,114 +228,7 @@ void MapCheckFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& config
         panel.lines.push_back({ "Keep matches are green; avoid matches are red." });
     }
     else if (item_)
-    {
-        panel.lines.push_back({ item_->name, OverlayRgb(255, 220, 110) });
-
-        if (!item_->base.empty())
-            panel.lines.push_back({ item_->base, OverlayRgb(180, 180, 180) });
-
-        const bool hasWhitelist = std::any_of(
-            numericRules_.begin(),
-            numericRules_.end(),
-            [](const MapNumericRule& rule) { return rule.list == MapRuleList::Whitelist; }
-        );
-        const bool hasBlacklist =
-            !blacklistModifiers_.empty() || std::any_of(
-                                                numericRules_.begin(),
-                                                numericRules_.end(),
-                                                [](const MapNumericRule& rule) { return rule.list == MapRuleList::Blacklist; }
-                                            );
-        bool whitelistPassed = true;
-        bool blacklistHit = false;
-        std::vector<OverlayPanelLine> matched;
-
-        for (const auto& rule : numericRules_)
-        {
-            const bool applies = MatchesItem(*item_, rule);
-
-            if (rule.list == MapRuleList::Whitelist)
-                whitelistPassed = whitelistPassed && applies;
-            else
-                blacklistHit = blacklistHit || applies;
-        }
-
-        for (const auto& property : item_->properties)
-        {
-            const auto matchingRule = [this, &property](MapRuleList list)
-            {
-                return std::any_of(
-                    numericRules_.begin(),
-                    numericRules_.end(),
-                    [&property, list](const MapNumericRule& rule)
-                    {
-                        return rule.list == list && rule.target == MapRuleTarget::Property && rule.pattern == property.pattern &&
-                               property.hasValue && Matches(rule, property.value);
-                    }
-                );
-            };
-            const bool allowed = matchingRule(MapRuleList::Whitelist);
-            const bool blocked = matchingRule(MapRuleList::Blacklist);
-
-            if (allowed || blocked)
-                matched.push_back({ property.text, blocked ? OverlayRgb(255, 75, 75) : OverlayRgb(90, 225, 135) });
-        }
-
-        for (const auto& modifier : item_->modifiers)
-        {
-            const auto matchingRule = [this, &modifier](MapRuleList list)
-            {
-                return std::any_of(
-                    numericRules_.begin(),
-                    numericRules_.end(),
-                    [&modifier, list](const MapNumericRule& rule)
-                    {
-                        return rule.list == list && rule.target == MapRuleTarget::Modifier && rule.pattern == modifier.pattern &&
-                               modifier.hasValue && Matches(rule, modifier.value);
-                    }
-                );
-            };
-            const bool allowed = matchingRule(MapRuleList::Whitelist);
-            const bool blocked = matchingRule(MapRuleList::Blacklist);
-            const bool blockedByPattern =
-                std::find(blacklistModifiers_.begin(), blacklistModifiers_.end(), modifier.pattern) != blacklistModifiers_.end();
-            blacklistHit = blacklistHit || blockedByPattern;
-
-            if (allowed || blocked || blockedByPattern)
-                matched.push_back({ modifier.text, (blocked || blockedByPattern) ? OverlayRgb(255, 75, 75) : OverlayRgb(90, 225, 135) }
-                );
-        }
-
-        if (hasWhitelist)
-            panel.lines.push_back({ whitelistPassed ? "Keep: PASS" : "Keep: FAIL",
-                                    whitelistPassed ? OverlayRgb(90, 225, 135) : OverlayRgb(255, 75, 75) });
-
-        if (hasBlacklist)
-            panel.lines.push_back({ blacklistHit ? "Avoid: HIT" : "Avoid: CLEAR",
-                                    blacklistHit ? OverlayRgb(255, 75, 75) : OverlayRgb(90, 225, 135) });
-
-        if (hasWhitelist || hasBlacklist)
-        {
-            const bool accepted = whitelistPassed && !blacklistHit;
-            panel.lines.push_back({ accepted ? "Filter: ACCEPT" : "Filter: REJECT",
-                                    accepted ? OverlayRgb(90, 225, 135) : OverlayRgb(255, 75, 75) });
-        }
-
-        if (hasWhitelist && !whitelistPassed)
-        {
-            for (const auto& rule : numericRules_)
-            {
-                if (rule.list == MapRuleList::Whitelist && !MatchesItem(*item_, rule))
-                    matched.push_back({ "Required: " + RuleText(rule), OverlayRgb(255, 75, 75) });
-            }
-        }
-
-        if (!matched.empty())
-            panel.lines.insert(panel.lines.end(), matched.begin(), matched.end());
-        else if (!hasWhitelist && !hasBlacklist)
-            panel.lines.push_back({ "No filters configured. Add Keep or Avoid conditions in Maps." });
-        else if (!hasWhitelist && !blacklistHit)
-            panel.lines.push_back({ "No avoid conditions matched." });
-    }
+        panel.lines = evaluation_.lines;
     else
         return;
 
@@ -359,17 +254,119 @@ void MapCheckFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& config
     frame.panels.push_back(std::move(panel));
 }
 
+void MapCheckFeature::EvaluateItem()
+{
+    evaluation_ = {};
+    if (!item_)
+        return;
+
+    auto& result = evaluation_;
+    result.lines.push_back({ item_->name, OverlayRgb(255, 220, 110) });
+    if (!item_->base.empty())
+        result.lines.push_back({ item_->base, OverlayRgb(180, 180, 180) });
+
+    result.blacklistHit = false;
+    result.hasBlacklist = !blacklistModifiers_.empty();
+    std::vector<OverlayPanelLine> missing;
+    for (const auto& rule : numericRules_)
+    {
+        const bool applies = MatchesItem(*item_, rule);
+        if (rule.list == MapRuleList::Whitelist)
+        {
+            result.hasWhitelist = true;
+            if (!applies)
+            {
+                result.whitelistPassed = false;
+                missing.push_back({ "Required: " + RuleText(rule), OverlayRgb(255, 75, 75) });
+            }
+        }
+        else
+        {
+            result.hasBlacklist = true;
+            result.blacklistHit = result.blacklistHit || applies;
+        }
+    }
+
+    const auto evaluate = [this](const auto& line, MapRuleTarget target)
+    {
+        LineMatch match;
+        for (const auto& rule : numericRules_)
+        {
+            if (rule.target != target || rule.pattern != line.pattern || !line.hasValue || !Matches(rule, line.value))
+                continue;
+            if (rule.list == MapRuleList::Whitelist)
+                match.allowed = true;
+            else
+                match.blocked = true;
+        }
+        if (target == MapRuleTarget::Modifier)
+            match.avoidAny =
+                std::find(blacklistModifiers_.begin(), blacklistModifiers_.end(), line.pattern) != blacklistModifiers_.end();
+        return match;
+    };
+
+    std::vector<OverlayPanelLine> matched;
+    for (const auto& property : item_->properties)
+    {
+        const auto match = evaluate(property, MapRuleTarget::Property);
+        result.properties.push_back(match);
+        if (match.allowed || match.blocked)
+            matched.push_back({ property.text, match.blocked ? OverlayRgb(255, 75, 75) : OverlayRgb(90, 225, 135) });
+    }
+    for (const auto& modifier : item_->modifiers)
+    {
+        const auto match = evaluate(modifier, MapRuleTarget::Modifier);
+        result.modifiers.push_back(match);
+        result.blacklistHit = result.blacklistHit || match.avoidAny;
+        if (match.allowed || match.blocked || match.avoidAny)
+            matched.push_back(
+                { modifier.text, (match.blocked || match.avoidAny) ? OverlayRgb(255, 75, 75) : OverlayRgb(90, 225, 135) }
+            );
+    }
+
+    if (result.hasWhitelist)
+        result.lines.push_back(
+            { result.whitelistPassed ? "Keep: PASS" : "Keep: FAIL",
+              result.whitelistPassed ? OverlayRgb(90, 225, 135) : OverlayRgb(255, 75, 75) }
+        );
+    if (result.hasBlacklist)
+        result.lines.push_back(
+            { result.blacklistHit ? "Avoid: HIT" : "Avoid: CLEAR",
+              result.blacklistHit ? OverlayRgb(255, 75, 75) : OverlayRgb(90, 225, 135) }
+        );
+    if (result.hasWhitelist || result.hasBlacklist)
+    {
+        const bool accepted = result.whitelistPassed && !result.blacklistHit;
+        result.lines.push_back(
+            { accepted ? "Filter: ACCEPT" : "Filter: REJECT", accepted ? OverlayRgb(90, 225, 135) : OverlayRgb(255, 75, 75) }
+        );
+    }
+
+    if (!matched.empty() || !missing.empty())
+    {
+        result.lines.insert(result.lines.end(), matched.begin(), matched.end());
+        result.lines.insert(result.lines.end(), missing.begin(), missing.end());
+    }
+    else if (!result.hasWhitelist && !result.hasBlacklist)
+        result.lines.push_back({ "No filters configured. Add Keep or Avoid conditions in Maps." });
+    else if (!result.hasWhitelist && !result.blacklistHit)
+        result.lines.push_back({ "No avoid conditions matched." });
+}
+
 void MapCheckFeature::StoreSettings()
 {
+    EvaluateItem();
     nlohmann::json numericRules = nlohmann::json::array();
 
     for (const auto& rule : numericRules_)
     {
-        numericRules.push_back({ { "pattern", rule.pattern },
-                                 { "target", rule.target == MapRuleTarget::Property ? "property" : "modifier" },
-                                 { "list", rule.list == MapRuleList::Whitelist ? "whitelist" : "blacklist" },
-                                 { "comparison", static_cast<int>(rule.comparison) },
-                                 { "value", rule.value } });
+        numericRules.push_back(
+            { { "pattern", rule.pattern },
+              { "target", rule.target == MapRuleTarget::Property ? "property" : "modifier" },
+              { "list", rule.list == MapRuleList::Whitelist ? "whitelist" : "blacklist" },
+              { "comparison", static_cast<int>(rule.comparison) },
+              { "value", rule.value } }
+        );
     }
 
     configManager_->SetFeatureSettings(
@@ -398,6 +395,7 @@ void MapCheckFeature::OnCopiedItem(const CopiedItem& copied, const AppConfig& co
     if (parsed)
     {
         item_ = std::move(parsed);
+        EvaluateItem();
         visibleUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(kPanelDurationSeconds);
         if (cursorPosition_)
         {
@@ -431,36 +429,10 @@ void MapCheckFeature::DrawItem()
 
     ImGui::TextDisabled("%s%s", item_->rarity.c_str(), item_->corrupted ? " / Corrupted" : "");
 
-    const bool hasWhitelist = std::any_of(
-        numericRules_.begin(),
-        numericRules_.end(),
-        [](const MapNumericRule& rule) { return rule.list == MapRuleList::Whitelist; }
-    );
-    const bool hasBlacklist =
-        !blacklistModifiers_.empty() || std::any_of(
-                                            numericRules_.begin(),
-                                            numericRules_.end(),
-                                            [](const MapNumericRule& rule) { return rule.list == MapRuleList::Blacklist; }
-                                        );
-    const bool whitelistPassed = std::all_of(
-        numericRules_.begin(),
-        numericRules_.end(),
-        [this](const MapNumericRule& rule) { return rule.list != MapRuleList::Whitelist || MatchesItem(*item_, rule); }
-    );
-    const bool blacklistHit =
-        std::any_of(
-            numericRules_.begin(),
-            numericRules_.end(),
-            [this](const MapNumericRule& rule) { return rule.list == MapRuleList::Blacklist && MatchesItem(*item_, rule); }
-        ) ||
-        std::any_of(
-            item_->modifiers.begin(),
-            item_->modifiers.end(),
-            [this](const MapModifier& modifier) {
-                return std::find(blacklistModifiers_.begin(), blacklistModifiers_.end(), modifier.pattern) !=
-                       blacklistModifiers_.end();
-            }
-        );
+    const bool hasWhitelist = evaluation_.hasWhitelist;
+    const bool hasBlacklist = evaluation_.hasBlacklist;
+    const bool whitelistPassed = evaluation_.whitelistPassed;
+    const bool blacklistHit = evaluation_.blacklistHit;
 
     if (hasWhitelist)
         ImGui::TextColored(whitelistPassed ? kMatch : kBlocked, "Keep conditions: %s", whitelistPassed ? "all met" : "not all met");
@@ -482,16 +454,13 @@ void MapCheckFeature::DrawItem()
     const std::string search = ToLowerAscii(modifierSearch_.data());
     UiWidgets::Section("ITEM PROPERTIES");
 
-    for (const auto& property : item_->properties)
+    for (std::size_t i = 0; i < item_->properties.size(); ++i)
     {
+        const auto& property = item_->properties[i];
         if (!search.empty() && ToLowerAscii(property.text).find(search) == std::string::npos)
             continue;
-        const auto* allowedRule =
-            property.hasValue ? FindRule(numericRules_, MapRuleTarget::Property, property.pattern, MapRuleList::Whitelist) : nullptr;
-        const auto* blockedRule =
-            property.hasValue ? FindRule(numericRules_, MapRuleTarget::Property, property.pattern, MapRuleList::Blacklist) : nullptr;
-        const bool allowed = allowedRule && Matches(*allowedRule, property.value);
-        const bool blocked = blockedRule && Matches(*blockedRule, property.value);
+        const bool allowed = evaluation_.properties[i].allowed;
+        const bool blocked = evaluation_.properties[i].blocked;
 
         if (allowed || blocked)
             ImGui::PushStyleColor(ImGuiCol_Text, blocked ? kBlocked : kMatch);
@@ -525,12 +494,10 @@ void MapCheckFeature::DrawItem()
 
         ImGui::PushID(static_cast<int>(i));
 
-        const auto* allowedRule = FindRule(numericRules_, MapRuleTarget::Modifier, modifier.pattern, MapRuleList::Whitelist);
-        const auto* blockedRule = FindRule(numericRules_, MapRuleTarget::Modifier, modifier.pattern, MapRuleList::Blacklist);
-        const bool allowed = allowedRule && modifier.hasValue && Matches(*allowedRule, modifier.value);
-        const bool blocked = blockedRule && modifier.hasValue && Matches(*blockedRule, modifier.value);
-        const bool avoidAny =
-            std::find(blacklistModifiers_.begin(), blacklistModifiers_.end(), modifier.pattern) != blacklistModifiers_.end();
+        const auto match = evaluation_.modifiers[i];
+        const bool allowed = match.allowed;
+        const bool blocked = match.blocked;
+        const bool avoidAny = match.avoidAny;
 
         if (blocked || avoidAny)
             ImGui::PushStyleColor(ImGuiCol_Text, kBlocked);

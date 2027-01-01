@@ -1,5 +1,7 @@
 #include "core/Feature.h"
 
+#include <algorithm>
+
 #include "common/ExceptionLogging.h"
 #include "common/Logger.h"
 
@@ -45,4 +47,17 @@ void FeatureRegistry::RunFrame(FrameContext& frame)
 {
     for (const auto& feature : features_)
         feature->OnFrame(frame);
+}
+
+std::uint64_t FeatureRegistry::FrameRevision() const
+{
+    std::uint64_t revision = 0;
+    for (const auto& feature : features_)
+        revision += feature->FrameRevision();
+    return revision;
+}
+
+bool FeatureRegistry::NeedsFrame() const
+{
+    return std::any_of(features_.begin(), features_.end(), [](const auto& feature) { return feature->NeedsFrame(); });
 }

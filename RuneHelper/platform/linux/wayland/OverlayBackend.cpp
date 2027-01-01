@@ -18,17 +18,6 @@ namespace
 constexpr int kBufferSlots = 2;
 constexpr int kDirtyMargin = 2;
 
-cv::Rect UnionRect(const cv::Rect& a, const cv::Rect& b)
-{
-    if (a.empty())
-        return b;
-
-    if (b.empty())
-        return a;
-
-    return a | b;
-}
-
 class WaylandOverlayBackend final : public OverlayBackend
 {
 public:
@@ -56,7 +45,8 @@ private:
     static void HandleClosed(void* data, zwlr_layer_surface_v1* surface);
     static void HandleBufferRelease(void* data, wl_buffer* buffer);
 
-    bool CreateSurface(const WaylandOutput* output);
+    bool CreateSurface(const WaylandOutput* output, const cv::Rect& rect);
+    void SetGeometry(const WaylandOutput& output, const cv::Rect& rect);
     void DestroySurface();
     void Hide();
     void ApplyInputRegion();
@@ -77,11 +67,8 @@ private:
 
     OverlayState state_;
     cv::Rect surfaceRect_;
-    cv::Mat canvas_;
-    cv::Rect canvasRect_;
-    cv::Rect presentedRect_;
+    cv::Rect requestedRect_;
     bool needsRedraw_ = true;
-    cv::Rect slotRect_[kBufferSlots];
 
     bool running_ = false;
     bool visible_ = false;
@@ -124,9 +111,7 @@ void WaylandOverlayBackend::HandleConfigure(
 void WaylandOverlayBackend::HandleClosed(void* data, zwlr_layer_surface_v1*)
 {
     auto* backend = static_cast<WaylandOverlayBackend*>(data);
-    backend->configured_ = false;
-    backend->mapped_ = false;
-    backend->needsRedraw_ = true;
+    backend->DestroySurface();
 }
 
 void WaylandOverlayBackend::HandleBufferRelease(void* data, wl_buffer* buffer)
@@ -160,7 +145,7 @@ bool WaylandOverlayBackend::Init(const char* title, int, int)
     return true;
 }
 
-bool WaylandOverlayBackend::CreateSurface(const WaylandOutput* output)
+bool WaylandOverlayBackend::CreateSurface(const WaylandOutput* output, const cv::Rect& rect)
 {
     if (!output)
         return false;
@@ -194,21 +179,33 @@ bool WaylandOverlayBackend::CreateSurface(const WaylandOutput* output)
     configured_ = false;
     mapped_ = false;
     needsRedraw_ = true;
-    surfaceRect_ = cv::Rect(output->x, output->y, output->LogicalWidth(), output->LogicalHeight());
 
     zwlr_layer_surface_v1_add_listener(layerSurface_, &kLayerSurfaceListener, this);
-    zwlr_layer_surface_v1_set_anchor(
-        layerSurface_,
-        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT
-    );
-    zwlr_layer_surface_v1_set_size(layerSurface_, 0, 0);
-    zwlr_layer_surface_v1_set_margin(layerSurface_, 0, 0, 0, 0);
+    zwlr_layer_surface_v1_set_anchor(layerSurface_, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    SetGeometry(*output, rect);
     zwlr_layer_surface_v1_set_keyboard_interactivity(layerSurface_, 0);
     zwlr_layer_surface_v1_set_exclusive_zone(layerSurface_, -1);
 
     ApplyInputRegion();
     return true;
+}
+
+void WaylandOverlayBackend::SetGeometry(const WaylandOutput& output, const cv::Rect& rect)
+{
+    if (requestedRect_ == rect)
+        return;
+
+    const bool sizeChanged = requestedRect_.size() != rect.size();
+    requestedRect_ = rect;
+    surfaceRect_.x = rect.x;
+    surfaceRect_.y = rect.y;
+    zwlr_layer_surface_v1_set_margin(layerSurface_, rect.y - output.y, 0, 0, rect.x - output.x);
+    if (sizeChanged)
+    {
+        surfaceRect_.width = rect.width;
+        surfaceRect_.height = rect.height;
+        zwlr_layer_surface_v1_set_size(layerSurface_, static_cast<unsigned int>(rect.width), static_cast<unsigned int>(rect.height));
+    }
 }
 
 void WaylandOverlayBackend::DestroySurface()
@@ -217,11 +214,7 @@ void WaylandOverlayBackend::DestroySurface()
     {
         buffers_[i].Destroy();
         busy_[i] = false;
-        slotRect_[i] = cv::Rect();
     }
-
-    canvasRect_ = cv::Rect();
-    presentedRect_ = cv::Rect();
 
     if (layerSurface_)
     {
@@ -242,6 +235,7 @@ void WaylandOverlayBackend::DestroySurface()
     outputName_ = 0;
     hasOutput_ = false;
     surfaceRect_ = cv::Rect();
+    requestedRect_ = cv::Rect();
     needsRedraw_ = true;
 }
 
@@ -275,16 +269,9 @@ void WaylandOverlayBackend::PumpEvents()
 
 void WaylandOverlayBackend::Hide()
 {
-    if (!surface_ || !mapped_)
-        return;
-
-    wl_surface_attach(surface_, nullptr, 0, 0);
-    wl_surface_commit(surface_);
-    session_.Flush();
-
-    mapped_ = false;
-    configured_ = false;
-    needsRedraw_ = true;
+    if (surface_)
+        DestroySurface();
+    needsRedraw_ = false;
 }
 
 void WaylandOverlayBackend::ApplyInputRegion()
@@ -344,7 +331,6 @@ int WaylandOverlayBackend::AcquireBuffer(int width, int height)
             return -1;
 
         wl_buffer_add_listener(buffer.Buffer(), &kBufferListener, this);
-        slotRect_[i] = cv::Rect();
 
         return i;
     }
@@ -366,75 +352,17 @@ void WaylandOverlayBackend::Draw()
     }
 
     WaylandShmBuffer& buffer = buffers_[slot];
-    const bool fullDamage = needsRedraw_;
-
-    if (canvas_.rows != surfaceRect_.height || canvas_.cols != surfaceRect_.width)
-    {
-        canvas_.create(surfaceRect_.height, surfaceRect_.width, CV_8UC4);
-        canvas_.setTo(cv::Scalar(0, 0, 0, 0));
-        canvasRect_ = cv::Rect();
-    }
-
-    cv::Mat& canvas = canvas_;
-    const cv::Rect surfaceBounds(0, 0, surfaceRect_.width, surfaceRect_.height);
-
-    const cv::Rect content = ComputeContentRect();
-
-    cv::Rect localContent;
-
-    if (!content.empty())
-    {
-        localContent = cv::Rect(
-                           content.x - surfaceRect_.x - kDirtyMargin,
-                           content.y - surfaceRect_.y - kDirtyMargin,
-                           content.width + 2 * kDirtyMargin,
-                           content.height + 2 * kDirtyMargin
-                       ) &
-                       surfaceBounds;
-    }
-
-    const cv::Rect clearRect = UnionRect(canvasRect_, localContent) & surfaceBounds;
-
-    if (!clearRect.empty())
-        canvas(clearRect).setTo(cv::Scalar(0, 0, 0, 0));
-
+    cv::Mat canvas(surfaceRect_.height, surfaceRect_.width, CV_8UC4, buffer.Data(), static_cast<std::size_t>(buffer.Stride()));
+    canvas.setTo(cv::Scalar(0, 0, 0, 0));
     OverlayRenderer::Paint(canvas, surfaceRect_.tl(), state_);
 
-    canvasRect_ = localContent;
-
-    const cv::Rect copyRect = UnionRect(slotRect_[slot], localContent) & surfaceBounds;
-
-    if (!copyRect.empty())
-    {
-        unsigned char* destination = buffer.Data();
-        const std::size_t columnOffset = static_cast<std::size_t>(copyRect.x) * 4;
-        const std::size_t rowBytes = static_cast<std::size_t>(copyRect.width) * 4;
-
-        for (int row = copyRect.y; row < copyRect.y + copyRect.height; ++row)
-        {
-            std::memcpy(
-                destination + static_cast<std::size_t>(row) * buffer.Stride() + columnOffset,
-                canvas.ptr(row) + columnOffset,
-                rowBytes
-            );
-        }
-    }
-
-    slotRect_[slot] = localContent;
     busy_[slot] = true;
-
-    const cv::Rect damageRect = fullDamage ? surfaceBounds : (UnionRect(copyRect, presentedRect_) & surfaceBounds);
-
     wl_surface_attach(surface_, buffer.Buffer(), 0, 0);
-
-    if (!damageRect.empty())
-        wl_surface_damage_buffer(surface_, damageRect.x, damageRect.y, damageRect.width, damageRect.height);
-
+    wl_surface_damage_buffer(surface_, 0, 0, canvas.cols, canvas.rows);
     wl_surface_commit(surface_);
     session_.Flush();
 
     mapped_ = true;
-    presentedRect_ = localContent;
     needsRedraw_ = false;
 }
 
@@ -453,17 +381,27 @@ void WaylandOverlayBackend::Render(const OverlayState& state)
     state_ = state;
 
     cv::Rect content = ComputeContentRect();
+    if (content.empty())
+    {
+        Hide();
+        return;
+    }
+    content = cv::Rect(
+        content.x - kDirtyMargin,
+        content.y - kDirtyMargin,
+        content.width + 2 * kDirtyMargin,
+        content.height + 2 * kDirtyMargin
+    );
 
     const WaylandOutput* current = CurrentOutput();
     const WaylandOutput* target = nullptr;
 
-    if (current &&
-        (content.empty() || !(content & cv::Rect(current->x, current->y, current->LogicalWidth(), current->LogicalHeight())).empty()))
+    if (current && !(content & cv::Rect(current->x, current->y, current->LogicalWidth(), current->LogicalHeight())).empty())
     {
         target = current;
     }
 
-    if (!target && !content.empty())
+    if (!target)
         target = session_.OutputAt(content.x, content.y);
 
     if (!target)
@@ -475,16 +413,22 @@ void WaylandOverlayBackend::Render(const OverlayState& state)
         return;
     }
 
-    if (!content.empty())
-        content &= cv::Rect(target->x, target->y, target->LogicalWidth(), target->LogicalHeight());
+    content &= cv::Rect(target->x, target->y, target->LogicalWidth(), target->LogicalHeight());
+    if (content.empty())
+    {
+        Hide();
+        return;
+    }
 
     if (!surface_ || current != target)
     {
         DestroySurface();
 
-        if (!CreateSurface(target))
+        if (!CreateSurface(target, content))
             return;
     }
+    else
+        SetGeometry(*target, content);
 
     if (!mapped_)
         EnsureConfigured();

@@ -3,6 +3,7 @@
 #include "price/PriceProvider.h"
 
 #include <stop_token>
+#include <atomic>
 #include <string>
 
 #include <cpr/cpr.h>
@@ -23,6 +24,7 @@ private:
         cpr::Session& session,
         const std::string& encodedLeague,
         const std::string& type,
+        std::atomic<int>& proxyFailures,
         const std::stop_token& stop
     );
 };

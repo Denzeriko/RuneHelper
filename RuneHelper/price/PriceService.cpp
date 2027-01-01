@@ -11,6 +11,7 @@ void PriceService::Apply(const AppConfig& config)
 {
     cache_.SetRefreshMinutes(config.priceRefreshMinutes);
     cache_.SetLeague(config.priceLeague);
+    configuredLeague_ = config.priceLeague;
 
     if ((config.ocrEnabled && config.priceSearchEnabled) || config.currencyClipboardPriceEnabled)
         cache_.RefreshIfNeeded();
@@ -19,14 +20,34 @@ void PriceService::Apply(const AppConfig& config)
 void PriceService::Tick(const AppConfig& config)
 {
     cache_.SetRefreshMinutes(config.priceRefreshMinutes);
-    cache_.SetLeague(config.priceLeague);
+    if (configuredLeague_ != config.priceLeague)
+    {
+        cache_.SetLeague(config.priceLeague);
+        configuredLeague_ = config.priceLeague;
+        leagueChanged_ = true;
+    }
+
+    if (forcePending_ && !cache_.IsRefreshInProgress())
+    {
+        forcePending_ = false;
+        leagueChanged_ = false;
+        cache_.ForceRefreshAsync();
+        lastRefreshCheck_ = std::chrono::steady_clock::now();
+        return;
+    }
 
     if (!(config.ocrEnabled && config.priceSearchEnabled) && !config.currencyClipboardPriceEnabled)
         return;
 
     const auto now = std::chrono::steady_clock::now();
 
-    if (now - lastRefreshCheck_ < kRefreshCheckInterval)
+    if (leagueChanged_)
+    {
+        if (cache_.IsRefreshInProgress())
+            return;
+        leagueChanged_ = false;
+    }
+    else if (now - lastRefreshCheck_ < kRefreshCheckInterval)
         return;
 
     lastRefreshCheck_ = now;
@@ -36,8 +57,16 @@ void PriceService::Tick(const AppConfig& config)
 void PriceService::ForceRefresh(const AppConfig& config)
 {
     cache_.SetRefreshMinutes(config.priceRefreshMinutes);
-    cache_.SetLeague(config.priceLeague);
-    cache_.ForceRefreshAsync();
+    if (configuredLeague_ != config.priceLeague)
+    {
+        cache_.SetLeague(config.priceLeague);
+        configuredLeague_ = config.priceLeague;
+        leagueChanged_ = true;
+    }
+    if (leagueChanged_ && cache_.IsRefreshInProgress())
+        forcePending_ = true;
+    else
+        cache_.ForceRefreshAsync();
 }
 
 PriceStatus PriceService::Status() const
@@ -45,58 +74,64 @@ PriceStatus PriceService::Status() const
     return cache_.Status();
 }
 
-void PriceService::RebuildNames()
-{
-    const std::uint64_t version = cache_.Version();
-
-    std::lock_guard lock(namesMutex_);
-
-    if (names_ && namesVersion_ == version)
-        return;
-
-    names_ = std::make_shared<const NameMatcher>(NameMatcher::Build(cache_.GetAllItemNames()));
-
-    namesVersion_ = version;
-}
-
 ResolvedPrice PriceService::Resolve(const std::string& rawName, int quantity)
 {
-    ResolvedPrice resolved;
-    resolved.name = rawName;
-
-    auto price = cache_.GetPrice(rawName);
-
-    if (price)
+    std::lock_guard lock(namesMutex_);
+    for (int attempt = 0; attempt < 2; ++attempt)
     {
-        resolved.confidence = 100;
-    }
-    else
-    {
-        RebuildNames();
-
-        std::shared_ptr<const NameMatcher> names;
+        const auto version = cache_.Version();
+        if (namesVersion_ != version)
         {
-            std::lock_guard lock(namesMutex_);
-            names = names_;
+            names_.reset();
+            resolvedNames_.clear();
+            namesVersion_ = version;
         }
 
-        if (names)
+        if (const auto it = resolvedNames_.find(rawName); it != resolvedNames_.end())
         {
-            if (auto guess = names->FindBest(rawName))
+            ResolvedPrice resolved = it->second;
+            if (cache_.Version() != version)
+                continue;
+            resolved.totalEx = resolved.unitEx.value_or(0.0) * quantity;
+            return resolved;
+        }
+
+        ResolvedPrice resolved;
+        resolved.name = rawName;
+        auto price = cache_.GetPrice(rawName);
+        if (price)
+            resolved.confidence = 100;
+        else
+        {
+            if (!names_)
+                names_ = std::make_shared<const NameMatcher>(NameMatcher::Build(cache_.GetAllItemNames()));
+            if (auto guess = names_->FindBest(rawName))
             {
                 resolved.name = guess->name;
                 resolved.confidence = guess->confidence;
                 price = cache_.GetPrice(guess->name);
             }
         }
+
+        if (cache_.Version() != version)
+            continue;
+
+        resolved.unitEx = price;
+        if (resolvedNames_.size() >= 1024)
+            resolvedNames_.clear();
+        resolvedNames_.emplace(rawName, resolved);
+        resolved.totalEx = price.value_or(0.0) * quantity;
+        return resolved;
     }
 
-    if (price)
-        resolved.totalEx = *price * quantity;
-
-    resolved.unitEx = price;
-
+    ResolvedPrice resolved;
+    resolved.name = rawName;
     return resolved;
+}
+
+std::uint64_t PriceService::Version() const
+{
+    return cache_.Version();
 }
 
 double PriceService::DivineRate() const

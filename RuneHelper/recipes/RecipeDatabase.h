@@ -27,6 +27,9 @@ struct RecipeOutputKeyHash
     }
 };
 
+class RecipeDatabase;
+const RecipeDatabase& SharedRecipeDatabase();
+
 class RecipeDatabase
 {
 public:

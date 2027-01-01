@@ -315,6 +315,22 @@ std::optional<MatchResult> NameMatcher::FindBest(std::string_view input, int min
     if (normalizedInput.empty() || entries_.empty())
         return std::nullopt;
 
+    const auto exact = std::lower_bound(
+        entries_.begin(),
+        entries_.end(),
+        normalizedInput,
+        [](const Entry& entry, const std::u32string& value)
+        {
+            if (entry.normalized.size() != value.size())
+                return entry.normalized.size() < value.size();
+            return entry.normalized < value;
+        }
+    );
+    if (minConfidence <= 100 && exact != entries_.end() && exact->normalized == normalizedInput)
+        return MatchResult{ exact->original, 100 };
+    if (minConfidence >= 100)
+        return std::nullopt;
+
     const int inputLen = static_cast<int>(normalizedInput.size());
     const int slack = 100 - minConfidence;
     const LengthRange lengths = CandidateLengths(inputLen, minConfidence);

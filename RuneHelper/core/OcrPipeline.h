@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -27,6 +29,8 @@ public:
     OcrPipeline(FeatureRegistry& features, PriceService& prices);
 
     bool LoadLanguage(const std::string& language);
+    std::pair<std::uint64_t, std::uint64_t> FrameRevision() const;
+    bool NeedsFrame() const;
     std::vector<LootLine> RecognizeLoot(const cv::Mat& image, OcrRowCache& rowCache, bool saveDebug);
     OcrPipelineResult BuildFrame(
         const std::vector<LootLine>& loot,
@@ -39,7 +43,6 @@ public:
 private:
     OCR ocr_;
     NameMatcher translations_;
-    RecipeDatabase recipes_;
     FeatureRegistry& features_;
     PriceService& prices_;
 };

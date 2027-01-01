@@ -13,7 +13,7 @@ permissions:
 env:
   CMAKE_PRESET: windows-clang-release
   VCPKG_DEFAULT_TRIPLET: x64-windows-static
-  VCPKG_COMMIT: ff0df973f2d8f183ee0aa076634080f4fba38538
+  VCPKG_COMMIT: e5f0570b8eed40ec06034b6a145253623781f1f1
   VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-binary-cache
 
 jobs:

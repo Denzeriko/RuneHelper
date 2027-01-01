@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <vector>
+#include <utility>
 
 #include <opencv2/core.hpp>
 
@@ -23,13 +24,15 @@ public:
     bool Valid() const { return valid_; }
 
     std::vector<cv::Rect> TilesForRow(const cv::Mat& gray, int textTop, int count) const;
+    std::vector<std::vector<cv::Rect>> TilesForRows(const cv::Mat& gray, const std::vector<std::pair<int, int>>& rows) const;
 
     static bool StripBounds(const cv::Mat& gray, int top, int bottom, int& left, int& right);
 
 private:
     const RuneTileBand* BandContaining(int y) const;
     const RuneTileBand* BandAbove(int y) const;
-    std::vector<cv::Rect> TilesIn(const cv::Mat& image, const RuneTileBand& band, int count) const;
+    std::vector<cv::Rect> TilesIn(const cv::Mat& gray, const RuneTileBand& band, int count) const;
+    std::vector<cv::Rect> TilesForRowInPanel(const cv::Mat& gray, int textTop, int count) const;
     cv::Mat PanelView(const cv::Mat& image) const;
 
     bool valid_ = false;

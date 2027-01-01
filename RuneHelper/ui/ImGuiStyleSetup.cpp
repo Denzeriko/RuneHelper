@@ -46,7 +46,7 @@ void ImGuiStyleSetup::ApplyRuneHelperStyle()
     colors[ImGuiCol_CheckMark] = rgb(0xcbb58a);
     colors[ImGuiCol_Tab] = rgb(0x23262a);
     colors[ImGuiCol_TabHovered] = rgb(0x454034);
-    colors[ImGuiCol_TabActive] = rgb(0x39352d);
+    colors[ImGuiCol_TabSelected] = rgb(0x39352d);
     colors[ImGuiCol_Separator] = rgb(0x34373d);
     colors[ImGuiCol_SeparatorHovered] = rgb(0x8b7d61);
     colors[ImGuiCol_SeparatorActive] = rgb(0xcbb58a);
@@ -54,7 +54,7 @@ void ImGuiStyleSetup::ApplyRuneHelperStyle()
     colors[ImGuiCol_ScrollbarGrab] = rgb(0x454951);
     colors[ImGuiCol_ScrollbarGrabHovered] = rgb(0x5a5f68);
     colors[ImGuiCol_ScrollbarGrabActive] = rgb(0x747a85);
-    colors[ImGuiCol_NavHighlight] = rgb(0xcbb58a);
+    colors[ImGuiCol_NavCursor] = rgb(0xcbb58a);
     colors[ImGuiCol_TextSelectedBg] = ImVec4(0.55f, 0.49f, 0.38f, 0.45f);
 
     style.WindowPadding = ImVec2(12, 8);
@@ -77,7 +77,7 @@ void ImGuiStyleSetup::ApplyRuneHelperStyle()
     style.FrameBorderSize = 1.0f;
 }
 
-void ImGuiStyleSetup::AddFonts(float rasterizerDensity)
+void ImGuiStyleSetup::AddFonts()
 {
     ImGuiIO& io = ImGui::GetIO();
     const std::filesystem::path font = FindSystemFont();
@@ -85,7 +85,6 @@ void ImGuiStyleSetup::AddFonts(float rasterizerDensity)
 
     ImFontConfig config;
     config.SizePixels = kBaseFontSize;
-    config.RasterizerDensity = rasterizerDensity;
 
     if (font.empty() || !io.Fonts->AddFontFromFileTTF(PathToUtf8(font).c_str(), kBaseFontSize, &config, kBaseRanges))
     {

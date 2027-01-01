@@ -173,9 +173,9 @@ void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfi
 
         if (translationLanguage_ != "en")
         {
-            RecipeDatabase recipes;
+            const auto& recipes = SharedRecipeDatabase();
 
-            if (recipes.Load())
+            if (recipes.Loaded())
                 translations_ = recipes.Translations(translationLanguage_);
         }
     }
@@ -371,9 +371,11 @@ void CurrencyPriceFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& c
 
         if (quantity_ > 1)
         {
-            panel.lines.push_back({ "Stack x" + std::to_string(quantity_) + ": " +
-                                        AmountPair(*unitEx_ * quantity_, divineToEx_, exaltedUnit, divineUnit),
-                                    OverlayRgb(110, 220, 150) });
+            panel.lines.push_back(
+                { "Stack x" + std::to_string(quantity_) + ": " +
+                      AmountPair(*unitEx_ * quantity_, divineToEx_, exaltedUnit, divineUnit),
+                  OverlayRgb(110, 220, 150) }
+            );
         }
     }
     else

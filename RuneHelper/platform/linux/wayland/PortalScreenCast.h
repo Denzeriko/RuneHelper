@@ -5,6 +5,23 @@
 
 #include <opencv2/core.hpp>
 
+struct PortalFrameRequest
+{
+    cv::Rect region;
+    cv::Size logicalSize;
+    cv::Size fallbackPhysicalSize;
+    cv::Size fallbackLogicalSize;
+
+    bool operator==(const PortalFrameRequest&) const = default;
+};
+
+struct PortalFrame
+{
+    cv::Mat gray;
+    cv::Size logicalSize;
+    cv::Size pixelSize;
+};
+
 class PortalScreenCast
 {
 public:
@@ -22,7 +39,8 @@ public:
     void Cancel();
     bool Cancelled() const;
 
-    cv::Mat LatestFrame();
+    void Suspend();
+    PortalFrame LatestFrame(const PortalFrameRequest& request);
     cv::Point FramePosition() const;
     bool HasFramePosition() const;
     cv::Size FrameLogicalSize() const;

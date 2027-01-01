@@ -7,6 +7,8 @@
 #include <deque>
 #include <mutex>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -87,6 +89,10 @@ private:
     DebugData debugData_;
 
     std::vector<LootLine> lastLoot_;
+    std::optional<cv::Rect> lastCaptureRegion_;
+    std::optional<AppConfig> builtConfig_;
+    std::pair<std::uint64_t, std::uint64_t> builtRevision_{};
+    bool builtOverlayEmpty_ = true;
     std::chrono::steady_clock::time_point lastOcrAt_{};
     std::chrono::steady_clock::time_point singleSnapshotUntil_;
     int emptyOverlayFrames_ = 0;

@@ -16,7 +16,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
-        cmake \
         g++-12 \
         gcc-12 \
         git \
@@ -40,6 +39,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         ninja-build \
         pkg-config \
         wayland-protocols
+
+ADD --checksum=sha256:3cb3dd247b6a1de2d0f4b20c6fd4326c9024e894cebc9dc8699758887e566ca7 https://github.com/Kitware/CMake/releases/download/v3.31.10/cmake-3.31.10-linux-x86_64.tar.gz /tmp/cmake.tar.gz
+RUN tar -xzf /tmp/cmake.tar.gz --strip-components=1 -C /usr/local && \
+    rm /tmp/cmake.tar.gz
 
 RUN git clone --depth 1 --branch "${OPENCV_VERSION}" https://github.com/opencv/opencv.git /tmp/opencv && \
     cmake -S /tmp/opencv -B /tmp/opencv/build -G Ninja \

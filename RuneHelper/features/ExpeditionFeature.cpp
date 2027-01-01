@@ -206,10 +206,16 @@ RuneMarks RareRuneMarks(
 {
     RuneMarks result;
 
+    std::vector<std::pair<int, int>> requests;
+    requests.reserve(found.size());
     for (const ScreenRecipe& entry : found)
+        requests.emplace_back(frame.rows[entry.rowIndex].textTop, static_cast<int>(entry.recipe->runes.size()));
+
+    const auto located = tiles.TilesForRows(frame.gray, requests);
+    for (std::size_t row = 0; row < found.size(); ++row)
     {
-        const std::vector<cv::Rect> rowTiles =
-            tiles.TilesForRow(frame.gray, frame.rows[entry.rowIndex].textTop, static_cast<int>(entry.recipe->runes.size()));
+        const auto& entry = found[row];
+        const auto& rowTiles = located[row];
 
         if (rowTiles.empty())
         {
@@ -261,7 +267,7 @@ bool ExpeditionFeature::Init(ConfigManager& configManager)
     settings_.showRunes = JsonValue(settings, "showRunes", settings_.showRunes.load());
     settings_.highlightRare = JsonValue(settings, "highlightRare", settings_.highlightRare.load());
 
-    const bool loaded = database_.Load();
+    const bool loaded = database_.Loaded();
 
     if (!loaded)
         LOG_ERROR("Expedition feature is disabled: the combination database could not be loaded");
@@ -292,6 +298,17 @@ void ExpeditionFeature::Shutdown()
 void ExpeditionFeature::OnRegionChanged()
 {
     regionDirty_ = true;
+    ++frameRevision_;
+}
+
+std::uint64_t ExpeditionFeature::FrameRevision() const
+{
+    return frameRevision_.load();
+}
+
+bool ExpeditionFeature::NeedsFrame() const
+{
+    return retryMarks_ && settings_.highlightRare.load() && std::chrono::steady_clock::now() >= retryMarksAt_;
 }
 
 void ExpeditionFeature::StoreSettings()
@@ -302,6 +319,7 @@ void ExpeditionFeature::StoreSettings()
     settings["highlightRare"] = settings_.highlightRare.load();
 
     configManager_->SetFeatureSettings(Name(), std::move(settings));
+    ++frameRevision_;
 }
 
 void ExpeditionFeature::OnFrame(FrameContext& frame)
@@ -313,12 +331,18 @@ void ExpeditionFeature::OnFrame(FrameContext& frame)
     }
 
     if (!database_.Loaded() || (!settings_.enabled && !settings_.highlightRare))
+    {
+        ForgetMarks();
         return;
+    }
 
     const std::vector<ScreenRecipe> found = FindScreenRecipes(database_, frame);
 
     if (found.empty())
+    {
+        ForgetMarks();
         return;
+    }
 
     if (settings_.enabled)
         AnnotateRecipes(frame, found, settings_.showRunes);
@@ -333,18 +357,28 @@ void ExpeditionFeature::HighlightRareRunes(FrameContext& frame, const std::vecto
 {
     std::string signature = MarkSignature(frame, found);
 
-    if (signature != markSignature_)
+    if (signature != markSignature_ || NeedsFrame())
     {
         if (!tiles_.Valid())
             tiles_.Analyze(frame.gray, frame.panel, frame.levels);
 
         if (!tiles_.Valid())
+        {
+            retryMarks_ = true;
+            retryMarksAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            markSignature_ = std::move(signature);
+            cachedMarks_.clear();
             return;
+        }
 
         RuneMarks rareRunes = RareRuneMarks(tiles_, database_, frame, found);
 
-        if (!rareRunes.everyRowResolved)
+        retryMarks_ = !rareRunes.everyRowResolved;
+        if (retryMarks_)
+        {
+            retryMarksAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
             tiles_ = RuneTileLocator{};
+        }
 
         markSignature_ = std::move(signature);
         cachedMarks_ = std::move(rareRunes.marks);
@@ -357,6 +391,7 @@ void ExpeditionFeature::ForgetMarks()
 {
     markSignature_.clear();
     cachedMarks_.clear();
+    retryMarks_ = false;
 }
 
 void ExpeditionFeature::DrawDebug(UIManager& manager)

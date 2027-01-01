@@ -177,6 +177,9 @@ void OcrService::ResetFrameState()
 {
     frameDiffer_.Reset();
     lastLoot_.clear();
+    lastCaptureRegion_.reset();
+    builtConfig_.reset();
+    builtOverlayEmpty_ = true;
     lastOcrAt_ = {};
     captureFailures_ = 0;
     captureFailing_ = false;
@@ -218,7 +221,10 @@ void OcrService::ProcessFrame(const cv::Rect& region, const AppConfig& config, c
             ++captureFailures_;
 
         if (captureFailures_ >= kCaptureFailuresBeforeWarning)
+        {
             captureFailing_ = true;
+            forceOcr_ = true;
+        }
 
         return;
     }
@@ -228,7 +234,8 @@ void OcrService::ProcessFrame(const cv::Rect& region, const AppConfig& config, c
 
     const bool textDisappeared = frameDiffer_.OcrTextDisappeared(gray, lastLoot_);
 
-    if (NeedsOcr(gray) || textDisappeared)
+    const bool recognize = NeedsOcr(gray) || textDisappeared;
+    if (recognize)
     {
         const bool dump = std::exchange(debugDumpRequested_, false);
         lastLoot_ = pipeline_.RecognizeLoot(gray, rowCache_, dump);
@@ -239,18 +246,26 @@ void OcrService::ProcessFrame(const cv::Rect& region, const AppConfig& config, c
             ++debugDumpsWritten_;
     }
 
-    OcrPipelineResult result = pipeline_.BuildFrame(lastLoot_, gray, region, config, rowCache_);
-    if (textDisappeared && result.overlay.Empty())
-        ClearOverlayTexts();
-    else
-        PublishOverlayFrame(std::move(result.overlay));
-
+    const auto revision = pipeline_.FrameRevision();
+    if (recognize || !builtConfig_ || *builtConfig_ != config || revision != builtRevision_ || pipeline_.NeedsFrame())
     {
-        std::lock_guard lock(debugMutex_);
-        debugData_ = std::move(result.debug);
-    }
+        OcrPipelineResult result = pipeline_.BuildFrame(lastLoot_, gray, region, config, rowCache_);
+        builtConfig_ = config;
+        builtRevision_ = revision;
+        builtOverlayEmpty_ = result.overlay.Empty();
+        if (textDisappeared && builtOverlayEmpty_)
+            ClearOverlayTexts();
+        else
+            PublishOverlayFrame(std::move(result.overlay));
 
-    debugDirty_ = true;
+        {
+            std::lock_guard lock(debugMutex_);
+            debugData_ = std::move(result.debug);
+        }
+        debugDirty_ = true;
+    }
+    else if (builtOverlayEmpty_)
+        PublishOverlayFrame({});
 
     frameDiffer_.StoreFrame(std::move(gray));
 }
@@ -263,12 +278,9 @@ bool OcrService::NeedsOcr(const cv::Mat& gray)
         return true;
     }
 
-    if (!frameDiffer_.ChangedSinceOcr(gray))
-        return false;
-
     const auto sinceOcr = std::chrono::steady_clock::now() - lastOcrAt_;
 
-    if (sinceOcr < std::chrono::milliseconds(kMinOcrGapMs))
+    if (sinceOcr < std::chrono::milliseconds(kMinOcrGapMs) || !frameDiffer_.ChangedSinceOcr(gray))
         return false;
 
     return frameDiffer_.IsSettled(gray) || sinceOcr >= std::chrono::milliseconds(kMaxOcrDelayMs);
@@ -294,6 +306,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
             waitingForGame_ = false;
             ResetFrameState();
             ClearOverlayTexts();
+            screenCapture_->Suspend();
             WaitForWork(kPollIntervalMs);
 
             continue;
@@ -303,6 +316,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         {
             waitingForGame_ = false;
             ResetFrameState();
+            screenCapture_->Suspend();
             WaitForWork(kPollIntervalMs);
 
             continue;
@@ -310,6 +324,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
 
         if (PauseForGame(config, snapshotRequested || keepSnapshot))
         {
+            screenCapture_->Suspend();
             WaitForWork(kPollIntervalMs);
 
             continue;
@@ -323,6 +338,12 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         }
 
         const cv::Rect region(config.regionX, config.regionY, config.regionW, config.regionH);
+        if (!lastCaptureRegion_ || *lastCaptureRegion_ != region)
+        {
+            ResetFrameState();
+            lastCaptureRegion_ = region;
+            forceOcr_ = true;
+        }
 
         try
         {
@@ -331,6 +352,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         }
         catch (const std::exception& error)
         {
+            forceOcr_ = true;
             if (!frameErrorReported_)
             {
                 frameErrorReported_ = true;
@@ -342,6 +364,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         }
         catch (...)
         {
+            forceOcr_ = true;
             if (!frameErrorReported_)
             {
                 frameErrorReported_ = true;

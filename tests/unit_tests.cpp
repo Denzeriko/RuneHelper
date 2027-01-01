@@ -25,6 +25,7 @@
 #include "ocr/LootRows.h"
 #include "ocr/NameMatcher.h"
 #include "ocr/OcrFrameDiffer.h"
+#include "ocr/TextStart.h"
 #include "platform/PlatformPaths.h"
 #include "price/PoeNinjaPriceProvider.h"
 #include "price/PriceCache.h"
@@ -182,6 +183,29 @@ void TestLootParser()
     CheckEqual(name("1x Runic Alloy-"), "Runic Alloy", "a trailing dash is stripped");
     CheckEqual(name("1x Runic Alloy'"), "Runic Alloy", "a trailing apostrophe is stripped");
     CheckEqual(name("1x The Runefather's Alloy"), "The Runefather's Alloy", "an inner apostrophe is kept");
+}
+
+void TestTextStart()
+{
+    Section("OCR text start");
+
+    cv::Mat row(32, 400, CV_8UC1, cv::Scalar(255));
+    const std::vector<cv::Rect> rows{ cv::Rect(0, 0, row.cols, row.rows) };
+
+    for (int x : { 8, 41, 74, 114 })
+        cv::rectangle(row, cv::Rect(x, 0, 32, row.rows), cv::Scalar(0), 1);
+
+    cv::rectangle(row, cv::Rect(315, 8, 70, 16), cv::Scalar(0), cv::FILLED);
+    const int start = FindTextStartX(row, rows).front();
+    Check(start >= 146 && start < 315, "a wide gap after the last rune excludes a tile missed by the grid");
+
+    row.setTo(255);
+    for (int x : { 0, 37, 76, 114 })
+        cv::rectangle(row, cv::Rect(x, 0, 32, row.rows), cv::Scalar(0), 1);
+    cv::rectangle(row, cv::Rect(156, 8, 84, 16), cv::Scalar(0), cv::FILLED);
+    cv::rectangle(row, cv::Rect(253, 8, 132, 16), cv::Scalar(0), cv::FILLED);
+    const int longName = FindTextStartX(row, rows).front();
+    Check(longName >= 146 && longName < 156, "a space inside a long name keeps the quantity and the first word");
 }
 
 void TestOverlayAnchor()
@@ -1037,6 +1061,7 @@ int main()
     TestConfigClamps();
     TestConfigLanguage();
     TestLootParser();
+    TestTextStart();
     TestOverlayAnchor();
     TestFormatting();
     TestOverlayIcons();

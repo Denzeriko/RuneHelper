@@ -240,6 +240,28 @@ const RuneTileBand* RuneTileLocator::BandAbove(int y) const
 
 std::vector<cv::Rect> RuneTileLocator::TilesForRow(const cv::Mat& gray, int textTop, int count) const
 {
+    if (gray.empty() || gray.type() != CV_8UC1 || (panel_ & cv::Rect(0, 0, gray.cols, gray.rows)) != panel_ || panel_.empty())
+        return {};
+    return TilesForRowInPanel(PanelView(gray), textTop, count);
+}
+
+std::vector<std::vector<cv::Rect>> RuneTileLocator::TilesForRows(
+    const cv::Mat& gray,
+    const std::vector<std::pair<int, int>>& rows
+) const
+{
+    std::vector<std::vector<cv::Rect>> result(rows.size());
+    if (gray.empty() || gray.type() != CV_8UC1 || (panel_ & cv::Rect(0, 0, gray.cols, gray.rows)) != panel_ || panel_.empty())
+        return result;
+
+    const cv::Mat view = PanelView(gray);
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        result[i] = TilesForRowInPanel(view, rows[i].first, rows[i].second);
+    return result;
+}
+
+std::vector<cv::Rect> RuneTileLocator::TilesForRowInPanel(const cv::Mat& gray, int textTop, int count) const
+{
     const int y = static_cast<int>(std::lround((textTop - panel_.y) * scale_));
 
     if (const RuneTileBand* band = BandContaining(y))
@@ -278,15 +300,10 @@ bool RuneTileLocator::StripBounds(const cv::Mat& gray, int top, int bottom, int&
     return StripBoundsFromSpread(ColumnSpread(gray, RuneTileBand{ top, bottom }), left, right);
 }
 
-std::vector<cv::Rect> RuneTileLocator::TilesIn(const cv::Mat& image, const RuneTileBand& band, int count) const
+std::vector<cv::Rect> RuneTileLocator::TilesIn(const cv::Mat& gray, const RuneTileBand& band, int count) const
 {
-    if (count <= 0 || count > kMaxTilesPerRow || image.empty() || image.type() != CV_8UC1)
+    if (count <= 0 || count > kMaxTilesPerRow || gray.empty() || gray.type() != CV_8UC1)
         return {};
-
-    if ((panel_ & cv::Rect(0, 0, image.cols, image.rows)) != panel_)
-        return {};
-
-    const cv::Mat gray = PanelView(image);
 
     if (band.top < 0 || band.bottom >= gray.rows || band.Height() < kMinBandHeight)
         return {};
@@ -364,12 +381,14 @@ std::vector<cv::Rect> RuneTileLocator::TilesIn(const cv::Mat& image, const RuneT
         if (x + w > gray.cols)
             break;
 
-        tiles.push_back(cv::Rect(
-            panel_.x + static_cast<int>(std::lround(x / scale_)),
-            panel_.y + static_cast<int>(std::lround(band.top / scale_)),
-            static_cast<int>(std::lround(w / scale_)),
-            static_cast<int>(std::lround(band.Height() / scale_))
-        ));
+        tiles.push_back(
+            cv::Rect(
+                panel_.x + static_cast<int>(std::lround(x / scale_)),
+                panel_.y + static_cast<int>(std::lround(band.top / scale_)),
+                static_cast<int>(std::lround(w / scale_)),
+                static_cast<int>(std::lround(band.Height() / scale_))
+            )
+        );
     }
 
     return tiles;

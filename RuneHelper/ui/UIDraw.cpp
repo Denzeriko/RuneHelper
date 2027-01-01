@@ -653,7 +653,7 @@ void DrawAppearancePreview(UIManager& ui, int selected, int fontSize, bool backg
     }
     if (preview.texture)
         ImGui::Image(
-            reinterpret_cast<ImTextureID>(preview.texture),
+            static_cast<ImTextureID>(preview.texture),
             ImVec2(static_cast<float>(panel.width), static_cast<float>(panel.height))
         );
     else

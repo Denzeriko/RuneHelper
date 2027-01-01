@@ -14,7 +14,7 @@ void UiWidgets::DrawIcon(Icon icon)
 
     if (icon == Icon::RuneShape)
     {
-        draw->AddRect(point(4, 2), point(16, 18), color, UiScaled(2), 0, stroke);
+        draw->AddRect(point(4, 2), point(16, 18), color, UiScaled(2), stroke);
         const ImVec2 textSize = ImGui::CalcTextSize("R");
         const ImVec2 center = point(10, 10);
         draw->AddText(ImVec2(center.x - textSize.x * 0.5f, center.y - textSize.y * 0.5f), color, "R");
@@ -23,7 +23,7 @@ void UiWidgets::DrawIcon(Icon icon)
     {
         const ImVec2 outline[] = { point(2, 5),   point(7, 2),   point(13, 5), point(18, 2),
                                    point(18, 16), point(13, 19), point(7, 16), point(2, 19) };
-        draw->AddPolyline(outline, IM_ARRAYSIZE(outline), color, ImDrawFlags_Closed, stroke);
+        draw->AddPolyline(outline, IM_ARRAYSIZE(outline), color, stroke, ImDrawFlags_Closed);
         draw->AddLine(point(7, 2), point(7, 16), color, stroke);
         draw->AddLine(point(13, 5), point(13, 19), color, stroke);
     }

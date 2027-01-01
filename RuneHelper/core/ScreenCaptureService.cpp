@@ -28,6 +28,13 @@ std::unique_ptr<IScreenCapture> CreateScreenCapture()
     return std::make_unique<ScreenCaptureService>();
 }
 
+void ScreenCaptureService::Suspend()
+{
+#ifndef _WIN32
+    SuspendCapture();
+#endif
+}
+
 void ScreenCaptureService::Cancel()
 {
 #ifndef _WIN32

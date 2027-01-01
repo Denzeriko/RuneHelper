@@ -166,21 +166,7 @@ void UIBackend::Impl::ApplyScale()
     style.ScaleAllSizes(scale);
 
     ImGuiIO& io = ImGui::GetIO();
-#if IMGUI_VERSION_NUM >= 19200
     style.FontScaleDpi = scale;
-#else
-    io.FontGlobalScale = scale;
-
-    // Rebuild the font atlas to avoid blurry scaled text.
-    if (scale != styledScale)
-    {
-        ImGui_ImplOpenGL3_DestroyFontsTexture();
-        io.FontDefault = nullptr;
-        io.Fonts->Clear();
-        ImGuiStyleSetup::AddFonts(scale);
-        ImGui_ImplOpenGL3_CreateFontsTexture();
-    }
-#endif
     io.MouseDrawCursor = false;
     style.MouseCursorScale = scale;
 

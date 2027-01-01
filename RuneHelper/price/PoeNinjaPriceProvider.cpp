@@ -1,6 +1,8 @@
 #include "price/PoeNinjaPriceProvider.h"
 
 #include <atomic>
+#include <thread>
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
@@ -11,6 +13,7 @@
 
 #include <cpr/cpr.h>
 
+#include "common/ExceptionLogging.h"
 #include "common/JsonRead.h"
 #include "common/Logger.h"
 
@@ -41,12 +44,6 @@ const std::string& UserAgent()
 constexpr const char* kDirectApi = "https://poe.ninja/poe2/api/economy/exchange/current/overview";
 constexpr int kProxyFailureLimit = 3;
 
-std::atomic<int>& ProxyFailures()
-{
-    static std::atomic<int> failures{ 0 };
-    return failures;
-}
-
 void ConfigureSession(cpr::Session& session, const std::stop_token& stop)
 {
     session.SetHeader(cpr::Header{ { "User-Agent", UserAgent() }, { "Accept", "application/json" } });
@@ -55,8 +52,9 @@ void ConfigureSession(cpr::Session& session, const std::stop_token& stop)
 
     session.SetAcceptEncoding(cpr::AcceptEncoding{ { cpr::AcceptEncodingMethods::gzip, cpr::AcceptEncodingMethods::deflate } });
 
-    session.SetProgressCallback(cpr::ProgressCallback{ [&stop](auto, auto, auto, auto, std::intptr_t)
-                                                       { return !stop.stop_requested(); } });
+    session.SetProgressCallback(
+        cpr::ProgressCallback{ [&stop](auto, auto, auto, auto, std::intptr_t) { return !stop.stop_requested(); } }
+    );
 }
 
 bool Fetch(cpr::Session& session, const std::string& url, std::string& body, const std::stop_token& stop)
@@ -112,40 +110,57 @@ PriceTable PoeNinjaPriceProvider::DownloadPrices(const std::string& league, cons
 {
     LOG_INFO("PoeNinjaPriceProvider::DownloadPrices() -> " + PriceApiBase());
 
-    ProxyFailures().store(0);
+    std::atomic<int> proxyFailures{ 0 };
+    const auto& categories = PoeNinjaCategories();
+    const std::string encodedLeague = EncodeUrlComponent(league);
+    std::vector<PriceTable> dumps(categories.size());
+    for (auto& dump : dumps)
+        dump.complete = false;
+    std::atomic<std::size_t> next{ 0 };
+
+    const auto fetch = [&]
+    {
+        cpr::Session session;
+        ConfigureSession(session, stop);
+        while (!stop.stop_requested())
+        {
+            const std::size_t index = next.fetch_add(1);
+            if (index >= categories.size())
+                break;
+            try
+            {
+                dumps[index] = DownloadCategory(session, encodedLeague, categories[index], proxyFailures, stop);
+                LOG_INFO("Downloaded " + categories[index] + ": " + std::to_string(dumps[index].items.size()));
+            }
+            catch (const std::exception& error)
+            {
+                LOG_ERROR("Price category " + categories[index] + " failed: " + error.what());
+            }
+        }
+    };
+
+    {
+        std::vector<std::jthread> workers;
+        for (std::size_t i = 0; i < std::min<std::size_t>(3, categories.size()); ++i)
+            workers.emplace_back([&] { RunLoggingExceptions("Price category worker", fetch); });
+    }
+
+    if (stop.stop_requested())
+        return FailedTable();
 
     PriceTable result;
     result.items.reserve(512);
-
-    const std::string encodedLeague = EncodeUrlComponent(league);
-
-    cpr::Session session;
-    ConfigureSession(session, stop);
-
     std::vector<std::string> failed;
-
-    for (const auto& category : PoeNinjaCategories())
+    for (std::size_t i = 0; i < categories.size(); ++i)
     {
-        if (stop.stop_requested())
-        {
-            result.items.clear();
-            result.complete = false;
-            return result;
-        }
-
-        auto dump = DownloadCategory(session, encodedLeague, category, stop);
-
-        LOG_INFO("Downloaded " + category + ": " + std::to_string(dump.items.size()));
-
+        auto& dump = dumps[i];
         if (!dump.complete)
         {
-            failed.push_back(category);
+            failed.push_back(categories[i]);
             result.complete = false;
         }
-
         for (auto& [name, info] : dump.items)
             result.items[name] = info;
-
         if (result.divineToEx <= 0.0)
             result.divineToEx = dump.divineToEx;
     }
@@ -202,6 +217,7 @@ PriceTable PoeNinjaPriceProvider::DownloadCategory(
     cpr::Session& session,
     const std::string& encodedLeague,
     const std::string& type,
+    std::atomic<int>& proxyFailures,
     const std::stop_token& stop
 )
 {
@@ -222,18 +238,18 @@ PriceTable PoeNinjaPriceProvider::DownloadCategory(
 
     std::string body;
 
-    if (ProxyFailures().load() < kProxyFailureLimit)
+    if (proxyFailures.load() < kProxyFailureLimit)
     {
         if (Fetch(session, PriceApiBase() + query, body, stop))
         {
-            ProxyFailures().store(0);
+            proxyFailures.store(0);
             return parse(body);
         }
 
         if (stop.stop_requested())
             return FailedTable();
 
-        const int failures = ProxyFailures().fetch_add(1) + 1;
+        const int failures = proxyFailures.fetch_add(1) + 1;
 
         LOG_ERROR(
             "Price proxy unavailable (" + std::to_string(failures) + "/" + std::to_string(kProxyFailureLimit) +

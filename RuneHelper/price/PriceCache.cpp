@@ -96,18 +96,16 @@ void PriceCache::RefreshIfNeeded()
 
 void PriceCache::ForceRefreshAsync()
 {
-    bool expected = false;
-
-    if (!refreshInProgress_.compare_exchange_strong(expected, true))
-    {
-        LOG_INFO("PriceCache::ForceRefreshAsync() -> already in progress");
-        return;
-    }
-
     std::jthread previous;
 
     {
         std::lock_guard<std::mutex> lock(refreshThreadMutex_);
+        bool expected = false;
+        if (!refreshInProgress_.compare_exchange_strong(expected, true))
+        {
+            LOG_INFO("PriceCache::ForceRefreshAsync() -> already in progress");
+            return;
+        }
 
         previous = std::move(refreshThread_);
 
@@ -125,7 +123,9 @@ void PriceCache::SetRefreshMinutes(int minutes)
 
 void PriceCache::SetLeague(std::string league)
 {
+    std::stop_source cancelled(std::nostopstate);
     {
+        std::lock_guard threadLock(refreshThreadMutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         if (league_ == league)
             return;
@@ -138,8 +138,10 @@ void PriceCache::SetLeague(std::string league)
         lastFailureAt_ = 0;
         failureStreak_ = 0;
         ++version_;
+        if (refreshThread_.joinable())
+            cancelled = refreshThread_.get_stop_source();
     }
-
+    cancelled.request_stop();
     LoadDump();
 }
 

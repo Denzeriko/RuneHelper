@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -64,6 +65,10 @@ public:
 
     virtual void OnFrame(FrameContext&) {}
 
+    virtual std::uint64_t FrameRevision() const { return 0; }
+
+    virtual bool NeedsFrame() const { return false; }
+
     virtual void Tick() {}
 
     virtual void OnCopiedItem(const CopiedItem&, const AppConfig&) {}
@@ -89,6 +94,8 @@ public:
 
     void NotifyRegionChanged();
     void RunFrame(FrameContext& frame);
+    std::uint64_t FrameRevision() const;
+    bool NeedsFrame() const;
 
     const std::vector<std::unique_ptr<Feature>>& All() const { return features_; }
 

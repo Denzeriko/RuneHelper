@@ -431,11 +431,7 @@ void UIBackend::Impl::ApplyScale()
     if (dpiScale != 1.0f)
         style.ScaleAllSizes(dpiScale);
 
-#if IMGUI_VERSION_NUM >= 19200
     style.FontScaleDpi = dpiScale;
-#else
-    ImGui::GetIO().FontGlobalScale = dpiScale;
-#endif
 
     styledScale = dpiScale;
 }

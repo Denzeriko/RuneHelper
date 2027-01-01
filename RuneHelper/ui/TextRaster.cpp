@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <list>
 #include <utility>
 #include <vector>
 
@@ -328,7 +329,17 @@ struct TextRaster::Impl
     stbtt_fontinfo info{};
     bool ready = false;
 
-    std::map<std::pair<int, char32_t>, Glyph> glyphs;
+    using GlyphKey = std::pair<int, char32_t>;
+
+    struct CachedGlyph
+    {
+        Glyph glyph;
+        std::list<GlyphKey>::iterator position;
+    };
+
+    std::map<GlyphKey, CachedGlyph> glyphs;
+    std::list<GlyphKey> glyphOrder;
+    std::size_t glyphBytes = 0;
 
     std::map<char32_t, cv::Mat> iconSources;
     std::map<std::pair<int, char32_t>, cv::Mat> icons;
@@ -336,10 +347,10 @@ struct TextRaster::Impl
 
     struct FallbackFont
     {
-        std::vector<unsigned char> data;
         stbtt_fontinfo info{};
     };
 
+    std::map<std::filesystem::path, std::vector<unsigned char>> fontFiles;
     std::map<FontScript, std::unique_ptr<FallbackFont>> fallbacks;
 
     const stbtt_fontinfo* FontFor(char32_t codepoint)
@@ -351,7 +362,10 @@ struct TextRaster::Impl
 
         if (codepoint >= 0x0E00 && codepoint <= 0x0E7F)
             script = FontScript::Thai;
-        else if ((codepoint >= 0x1100 && codepoint <= 0x11FF) || (codepoint >= 0x3130 && codepoint <= 0x318F) || (codepoint >= 0xAC00 && codepoint <= 0xD7AF))
+        else if (
+            (codepoint >= 0x1100 && codepoint <= 0x11FF) || (codepoint >= 0x3130 && codepoint <= 0x318F) ||
+            (codepoint >= 0xAC00 && codepoint <= 0xD7AF)
+        )
             script = FontScript::Korean;
         else if (codepoint < 0x3000 || codepoint > 0xFFEF)
             return &info;
@@ -365,16 +379,20 @@ struct TextRaster::Impl
                 if (candidate.script != script)
                     continue;
 
-                auto face = std::make_unique<FallbackFont>();
-                face->data = ReadFile(candidate.path);
-
-                if (face->data.empty())
+                auto [file, newFile] = fontFiles.try_emplace(candidate.path);
+                if (newFile)
+                    file->second = ReadFile(candidate.path);
+                if (file->second.empty())
                     continue;
 
-                const int offset = stbtt_GetFontOffsetForIndex(face->data.data(), candidate.index);
+                auto face = std::make_unique<FallbackFont>();
+                const int offset = stbtt_GetFontOffsetForIndex(file->second.data(), candidate.index);
 
-                if (offset >= 0 && stbtt_InitFont(&face->info, face->data.data(), offset))
+                if (offset >= 0 && stbtt_InitFont(&face->info, file->second.data(), offset))
+                {
                     it->second = std::move(face);
+                    break;
+                }
             }
         }
 
@@ -412,7 +430,10 @@ struct TextRaster::Impl
         const auto it = glyphs.find(key);
 
         if (it != glyphs.end())
-            return it->second;
+        {
+            glyphOrder.splice(glyphOrder.begin(), glyphOrder, it->second.position);
+            return it->second.glyph;
+        }
 
         const stbtt_fontinfo* face = FontFor(codepoint);
         const float scale = face == &info ? ScaleFor(pixelHeight) : stbtt_ScaleForPixelHeight(face, pixelHeight * 1.4f);
@@ -450,7 +471,18 @@ struct TextRaster::Impl
             );
         }
 
-        return glyphs.emplace(key, std::move(glyph)).first->second;
+        constexpr std::size_t maxGlyphBytes = 8 * 1024 * 1024;
+        constexpr std::size_t maxGlyphs = 4096;
+        while (!glyphOrder.empty() && (glyphBytes + glyph.coverage.size() > maxGlyphBytes || glyphs.size() >= maxGlyphs))
+        {
+            const auto oldest = glyphs.find(glyphOrder.back());
+            glyphBytes -= oldest->second.glyph.coverage.size();
+            glyphs.erase(oldest);
+            glyphOrder.pop_back();
+        }
+        glyphBytes += glyph.coverage.size();
+        glyphOrder.push_front(key);
+        return glyphs.emplace(key, CachedGlyph{ std::move(glyph), glyphOrder.begin() }).first->second.glyph;
     }
 
     void LoadIcons()
@@ -494,6 +526,8 @@ struct TextRaster::Impl
         cv::Mat scaled;
         cv::resize(source, scaled, cv::Size(width, height), 0.0, 0.0, cv::INTER_AREA);
 
+        if (icons.size() >= 64)
+            icons.clear();
         return icons.emplace(key, std::move(scaled)).first->second;
     }
 

@@ -60,6 +60,25 @@ private:
     void DrawRules();
     void DrawNumericCondition(std::string_view pattern, MapRuleTarget target, double currentValue);
     void StoreSettings();
+    void EvaluateItem();
+
+    struct LineMatch
+    {
+        bool allowed = false;
+        bool blocked = false;
+        bool avoidAny = false;
+    };
+
+    struct Evaluation
+    {
+        bool hasWhitelist = false;
+        bool hasBlacklist = false;
+        bool whitelistPassed = true;
+        bool blacklistHit = false;
+        std::vector<LineMatch> properties;
+        std::vector<LineMatch> modifiers;
+        std::vector<OverlayPanelLine> lines;
+    };
 
     ConfigManager* configManager_ = nullptr;
     bool chooseArea_ = false;
@@ -75,6 +94,7 @@ private:
     int screenHeight_ = 0;
     bool hasCursorAnchor_ = false;
     std::optional<MapItem> item_;
+    Evaluation evaluation_;
     std::string error_;
     std::vector<std::string> blacklistModifiers_;
     std::vector<MapNumericRule> numericRules_;

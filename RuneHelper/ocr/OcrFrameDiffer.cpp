@@ -2,6 +2,7 @@
 
 #include "ocr/OCR.h"
 
+#include <cstdlib>
 #include <utility>
 
 #include <opencv2/imgproc.hpp>
@@ -16,6 +17,28 @@ bool SimilarImages(const cv::Mat& a, const cv::Mat& b, double changedPixelRatio)
 {
     if (a.empty() || b.empty() || a.size() != b.size() || a.type() != b.type())
         return false;
+
+    if (a.type() == CV_8UC1)
+    {
+        std::size_t changed = 0;
+        const double total = static_cast<double>(a.total());
+
+        for (int y = 0; y < a.rows; ++y)
+        {
+            const auto* left = a.ptr<unsigned char>(y);
+            const auto* right = b.ptr<unsigned char>(y);
+            int rowChanged = 0;
+
+            for (int x = 0; x < a.cols; ++x)
+                rowChanged += std::abs(static_cast<int>(left[x]) - right[x]) > kOcrPixelDiffThreshold;
+
+            changed += static_cast<std::size_t>(rowChanged);
+            if (static_cast<double>(changed) / total >= changedPixelRatio)
+                return false;
+        }
+
+        return true;
+    }
 
     cv::Mat diff;
     cv::Mat changed;

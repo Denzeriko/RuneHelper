@@ -53,8 +53,8 @@ private:
     };
 
     static bool Fits(const std::vector<Layer>& layers, int inputHeight, int minInputWidth, std::size_t symbols);
-    static Tensor Convolve(const Tensor& input, const Layer& layer);
-    static Tensor Pool(const Tensor& input, int poolHeight, int poolWidth);
+    static void Convolve(const Tensor& input, const Layer& layer, Tensor& output, std::vector<float>& padded);
+    static void Pool(const Tensor& input, int poolHeight, int poolWidth, Tensor& output);
 
     Tensor InputTensor(const cv::Mat& prepared) const;
     Result Decode(const Tensor& logits, int steps) const;

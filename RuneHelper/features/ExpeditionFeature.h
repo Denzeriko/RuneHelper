@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -41,6 +42,8 @@ public:
 
     void OnRegionChanged() override;
     void OnFrame(FrameContext& frame) override;
+    std::uint64_t FrameRevision() const override;
+    bool NeedsFrame() const override;
 
     void DrawTools(UIManager& manager) override;
     void DrawSettings(UIManager& manager) override;
@@ -61,10 +64,13 @@ private:
     ConfigManager* configManager_ = nullptr;
     ExpeditionSettings settings_;
 
-    RecipeDatabase database_;
+    const RecipeDatabase& database_ = SharedRecipeDatabase();
     RecipeUpdater updater_;
     RuneTileLocator tiles_;
     std::atomic<bool> regionDirty_{ false };
+    std::atomic<std::uint64_t> frameRevision_{ 0 };
+    bool retryMarks_ = false;
+    std::chrono::steady_clock::time_point retryMarksAt_{};
     std::string markSignature_;
     std::vector<OverlayMark> cachedMarks_;
 

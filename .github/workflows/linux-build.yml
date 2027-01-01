@@ -34,9 +34,11 @@ jobs:
             libopencv-dev \
             libcurl4-openssl-dev \
             libssl-dev \
-            libglfw3-dev \
             libgl1-mesa-dev \
             libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxinerama-dev \
             libxrandr-dev \
             libxfixes-dev \
             libxext-dev

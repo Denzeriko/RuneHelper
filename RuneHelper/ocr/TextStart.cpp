@@ -275,10 +275,38 @@ int ChooseTextStart(const std::vector<int>& ink, int height, int lastInk, const 
 {
     const int inGap = gap.start + static_cast<int>(gap.width * kGapBias);
     const int tall = static_cast<int>(std::ceil(height * kTileFrameInk));
+
+    if (gap.width >= height && gap.start > 0 && ink[gap.start - 1] >= tall)
+        return inGap;
+
     const LastTile tile = FindLastTile(ink, tall, lastInk);
 
     if (tile.right < 0 || tile.right >= lastInk)
+    {
+        const int middle = static_cast<int>(ink.size()) / 2;
+
+        if (gap.start > middle && gap.width < height)
+        {
+            for (int x = middle; x >= 0; --x)
+            {
+                if (ink[x] < tall)
+                    continue;
+
+                const int start = x + 1;
+                int end = start;
+
+                while (end < middle && ink[end] == 0)
+                    ++end;
+
+                if (end - start >= height / 4)
+                    return start + (end - start) / 2;
+
+                break;
+            }
+        }
+
         return inGap;
+    }
 
     const int solid = (std::max)(2, static_cast<int>(std::ceil(height * kTextInk)));
 

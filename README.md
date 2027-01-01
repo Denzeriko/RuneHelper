@@ -129,13 +129,14 @@ Output: `build/windows-clang-release/RuneHelper.exe`.
 <details>
 <summary>Native Linux build</summary>
 
-Requires C++20, OpenCV, cpr, nlohmann/json, Dear ImGui and GLFW. Bundled submodules provide cpr, GLFW and Dear ImGui when needed.
+Requires CMake 3.24 or newer, C++20, OpenCV, cpr, nlohmann/json, Dear ImGui and GLFW. Bundled submodules provide cpr, GLFW and Dear ImGui when needed.
 
-Ubuntu dependencies:
+Ubuntu 24.04 dependencies:
 
 ```bash
 sudo apt install build-essential cmake git pkg-config libopencv-dev \
-    libcurl4-openssl-dev libssl-dev libglfw3-dev libgl1-mesa-dev \
+    libcurl4-openssl-dev libssl-dev libgl1-mesa-dev \
+    libxcursor-dev libxi-dev libxinerama-dev \
     libx11-dev libxrandr-dev libxfixes-dev libxext-dev
 ```
 

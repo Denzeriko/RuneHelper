@@ -306,22 +306,6 @@ int& PortalMismatchCount()
     return count;
 }
 
-cv::Rect ToFramePixels(const cv::Rect& logicalRect, const cv::Size& logical, const cv::Size& frame)
-{
-    if (logical == frame)
-        return logicalRect;
-
-    const double scaleX = static_cast<double>(frame.width) / logical.width;
-    const double scaleY = static_cast<double>(frame.height) / logical.height;
-
-    const int left = static_cast<int>(std::floor(logicalRect.x * scaleX));
-    const int top = static_cast<int>(std::floor(logicalRect.y * scaleY));
-    const int right = static_cast<int>(std::ceil((logicalRect.x + logicalRect.width) * scaleX));
-    const int bottom = static_cast<int>(std::ceil((logicalRect.y + logicalRect.height) * scaleY));
-
-    return cv::Rect(left, top, right - left, bottom - top) & cv::Rect(0, 0, frame.width, frame.height);
-}
-
 constexpr std::chrono::seconds kFirstPortalRetry{ 30 };
 constexpr std::chrono::seconds kMaxPortalRetry{ 600 };
 constexpr int kFrameWaitAttempts = 100;
@@ -390,15 +374,25 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
     if (!portal.IsRunning() && !StartPortal(portal))
         return {};
 
-    cv::Mat frame;
+    cv::Point origin = portal.FramePosition();
+    PortalFrameRequest request;
+    request.logicalSize = portal.FrameLogicalSize();
+    if (const WaylandOutput* output = Session().OutputAt(region.x, region.y))
+    {
+        if (!portal.HasFramePosition())
+            origin = cv::Point(output->x, output->y);
+        request.fallbackPhysicalSize = cv::Size(output->width, output->height);
+        request.fallbackLogicalSize = cv::Size(output->LogicalWidth(), output->LogicalHeight());
+    }
+    request.region = cv::Rect(region.x - origin.x, region.y - origin.y, region.width, region.height);
 
-    for (int attempt = 0;
-         attempt < kFrameWaitAttempts && frame.empty() && !portal.HasFailed() && !portal.Cancelled() && !stop.stop_requested();
+    PortalFrame frame;
+    for (int attempt = 0; attempt < kFrameWaitAttempts && frame.pixelSize.empty() && !portal.HasFailed() && !portal.Cancelled() &&
+                          !stop.stop_requested();
          ++attempt)
     {
-        frame = portal.LatestFrame();
-
-        if (frame.empty())
+        frame = portal.LatestFrame(request);
+        if (frame.pixelSize.empty())
             std::this_thread::sleep_for(kFrameWaitStep);
     }
 
@@ -408,31 +402,15 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
         return {};
     }
 
-    if (frame.empty())
+    if (frame.pixelSize.empty())
     {
         LOG_ERROR("Portal screencast: no frame arrived from the stream");
         return {};
     }
 
     Retry() = {};
-
-    cv::Point origin = portal.FramePosition();
-    cv::Size logical = portal.FrameLogicalSize();
-
-    if (const WaylandOutput* output = Session().OutputAt(region.x, region.y))
-    {
-        if (!portal.HasFramePosition())
-            origin = cv::Point(output->x, output->y);
-
-        if (logical.empty() && output->width == frame.cols && output->height == frame.rows)
-            logical = cv::Size(output->LogicalWidth(), output->LogicalHeight());
-    }
-
-    if (logical.empty())
-        logical = frame.size();
-
-    const cv::Rect local(region.x - origin.x, region.y - origin.y, region.width, region.height);
-    const cv::Rect clipped = local & cv::Rect(0, 0, logical.width, logical.height);
+    const cv::Size logical = frame.logicalSize;
+    const cv::Rect clipped = request.region & cv::Rect(cv::Point(), logical);
 
     if (clipped.empty())
     {
@@ -463,31 +441,18 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
 
     PortalMismatchCount() = 0;
 
-    const cv::Rect pixels = ToFramePixels(clipped, logical, frame.size());
-
-    if (pixels.empty())
-        return {};
-
     static bool loggedScale = false;
-
-    if (logical != frame.size() && !loggedScale)
+    if (logical != frame.pixelSize && !loggedScale)
     {
         loggedScale = true;
-
         LOG_INFO(
-            "Portal screencast: the stream is " + std::to_string(frame.cols) + "x" + std::to_string(frame.rows) + " pixels for " +
-            std::to_string(logical.width) + "x" + std::to_string(logical.height) +
-            " in compositor coordinates, regions are scaled to match"
+            "Portal screencast: the stream is " + std::to_string(frame.pixelSize.width) + "x" +
+            std::to_string(frame.pixelSize.height) + " pixels for " + std::to_string(logical.width) + "x" +
+            std::to_string(logical.height) + " in compositor coordinates, regions are scaled to match"
         );
     }
 
-    if (pixels.size() == clipped.size())
-        return frame(pixels).clone();
-
-    cv::Mat result;
-    cv::resize(frame(pixels), result, clipped.size(), 0, 0, cv::INTER_AREA);
-
-    return result;
+    return frame.gray;
 }
 
 cv::Mat Capture(const cv::Rect& region, const std::stop_token& stop)
@@ -563,6 +528,11 @@ cv::Mat Capture(const cv::Rect& region, const std::stop_token& stop)
 cv::Mat CaptureRegion(const cv::Rect& region, const std::stop_token& stop)
 {
     return Capture(region, stop);
+}
+
+void SuspendCapture()
+{
+    Portal().Suspend();
 }
 
 void CancelCapture()

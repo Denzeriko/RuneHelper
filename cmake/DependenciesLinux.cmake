@@ -127,7 +127,7 @@ else()
     set(GLFW_BUILD_X11 ON CACHE BOOL "" FORCE)
 endif()
 
-find_package(glfw3 3.3 QUIET)
+find_package(glfw3 3.5.1 QUIET)
 
 if(NOT glfw3_FOUND)
     if(NOT EXISTS "${RUNEHELPER_EXTERNAL_DIR}/glfw/CMakeLists.txt")
@@ -141,7 +141,7 @@ if(NOT glfw3_FOUND)
     add_subdirectory("${RUNEHELPER_EXTERNAL_DIR}/glfw" "${CMAKE_BINARY_DIR}/external/glfw" EXCLUDE_FROM_ALL)
 endif()
 
-find_package(cpr 1.10 CONFIG QUIET)
+find_package(cpr 1.15.1 CONFIG QUIET)
 
 if(NOT cpr_FOUND)
     if(NOT EXISTS "${RUNEHELPER_EXTERNAL_DIR}/cpr/CMakeLists.txt")
@@ -180,12 +180,8 @@ if(NOT RUNEHELPER_IMGUI_VERSION)
     message(FATAL_ERROR "Could not read IMGUI_VERSION_NUM from ${RUNEHELPER_IMGUI_DIR}/imgui.h")
 endif()
 
-if(RUNEHELPER_IMGUI_VERSION LESS 19090)
-    message(FATAL_ERROR "Dear ImGui at ${RUNEHELPER_IMGUI_DIR} reports ${RUNEHELPER_IMGUI_VERSION}, RuneHelper needs 19090 (1.90.9) or newer")
-endif()
-
-if(RUNEHELPER_IMGUI_VERSION GREATER_EQUAL 19200)
-    message(WARNING "Dear ImGui at ${RUNEHELPER_IMGUI_DIR} reports ${RUNEHELPER_IMGUI_VERSION}, RuneHelper is tested against 1.90.9 and 1.92 reworked fonts and texture identifiers")
+if(RUNEHELPER_IMGUI_VERSION LESS 19280)
+    message(FATAL_ERROR "Dear ImGui at ${RUNEHELPER_IMGUI_DIR} reports ${RUNEHELPER_IMGUI_VERSION}, RuneHelper needs 1.92.8 or newer")
 endif()
 
 add_library(imgui STATIC

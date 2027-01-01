@@ -78,6 +78,10 @@ public:
         return image.empty() ? cv::Mat(region.size(), CV_8UC1, cv::Scalar(0)) : image;
     }
 
+    void Suspend() override { ++suspends; }
+
+    std::atomic<unsigned> suspends{ 0 };
+
     void Cancel() override
     {
         std::lock_guard lock(mutex_);
@@ -266,6 +270,7 @@ void TestDisabledCommands()
     Fixture fixture(false);
     fixture.Start();
     Require(!fixture.capture->HasCaptureWithin(200ms) && fixture.capture->Captures() == 0, "disabled OCR captured a frame");
+    Require(fixture.capture->suspends > 0, "disabled OCR did not suspend capture");
     fixture.service->RequestSingleSnapshot();
     fixture.Frame(1);
     Require(fixture.service->DebugDumpsWritten() == 0, "snapshot created a debug dump");
@@ -277,6 +282,23 @@ void TestDisabledCommands()
     fixture.Frame(3, 2);
     Require(fixture.service->DebugDumpsWritten() == 1, "debug dump was not processed");
     Require(std::filesystem::exists(GetUserDataDir() / "ocr_debug/latest/source.png"), "debug image was not saved");
+}
+
+void TestUnchangedFrames()
+{
+    Fixture fixture;
+    fixture.Start();
+    fixture.Frame(1);
+    for (unsigned capture = 2; capture <= 4; ++capture)
+    {
+        fixture.capture->WaitForCapture(capture);
+        fixture.capture->Respond(Reply::Frame);
+    }
+    fixture.capture->WaitForCapture(5);
+    Require(fixture.marker->frames == 1, "unchanged frames were rebuilt");
+    fixture.config.Update([](AppConfig& config) { ++config.overlayOffsetX; });
+    fixture.capture->Respond(Reply::Frame);
+    fixture.Frame(6, 2);
 }
 
 void TestMenuClose(const char* imagePath)
@@ -356,6 +378,8 @@ cv::Mat CaptureRegion(const cv::Rect&, const std::stop_token&)
     return {};
 }
 
+void SuspendCapture() {}
+
 void CancelCapture() {}
 
 void ShutdownCapture() {}
@@ -390,6 +414,7 @@ int main(int argc, char** argv)
     run("cancel active capture and discard late frame", TestLateFrame);
     run("restart clears commands and results", TestRestart);
     run("capture recovery", TestRecovery);
+    run("unchanged frames only rebuild on changes", TestUnchangedFrames);
     run("close and reopen loot menu", [&] { TestMenuClose(argv[1]); });
     run("snapshot and debug dump with disabled OCR", TestDisabledCommands);
     std::filesystem::remove_all(temporary);

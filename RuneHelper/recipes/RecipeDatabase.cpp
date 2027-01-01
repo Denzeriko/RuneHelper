@@ -9,6 +9,7 @@
 
 #include "nlohmann/json.hpp"
 
+#include "common/ExceptionLogging.h"
 #include "common/JsonRead.h"
 #include "common/Logger.h"
 #include "common/Text.h"
@@ -336,4 +337,15 @@ bool RecipeDatabase::LoadFromJson(const json& j, std::string_view source, const 
     );
 
     return true;
+}
+
+const RecipeDatabase& SharedRecipeDatabase()
+{
+    static const RecipeDatabase database = []
+    {
+        RecipeDatabase instance;
+        RunLoggingExceptions("Recipe database load", [&] { instance.Load(); });
+        return instance;
+    }();
+    return database;
 }

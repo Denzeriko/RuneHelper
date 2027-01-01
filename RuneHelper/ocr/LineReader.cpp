@@ -221,56 +221,111 @@ cv::Mat LineReader::Prepare(const cv::Mat& gray) const
     return input;
 }
 
-LineReader::Tensor LineReader::Convolve(const Tensor& input, const Layer& layer)
+void LineReader::Convolve(const Tensor& input, const Layer& layer, Tensor& output, std::vector<float>& padded)
 {
     const int padHeight = layer.padHeight;
     const int padWidth = layer.padWidth;
-
-    Tensor output;
     output.channels = layer.outputs;
     output.height = input.height + 2 * padHeight - layer.kernelHeight + 1;
     output.width = input.width + 2 * padWidth - layer.kernelWidth + 1;
-    output.data.assign(static_cast<std::size_t>(output.channels) * output.height * output.width, 0.0f);
+    output.data.resize(static_cast<std::size_t>(output.channels) * output.height * output.width);
 
     const int paddedHeight = input.height + 2 * padHeight;
     const int paddedWidth = input.width + 2 * padWidth;
+    const float* sourceData = input.data.data();
 
-    std::vector<float> padded(static_cast<std::size_t>(input.channels) * paddedHeight * paddedWidth, 0.0f);
-
-    for (int c = 0; c < input.channels; ++c)
+    if (padHeight != 0 || padWidth != 0)
     {
-        for (int y = 0; y < input.height; ++y)
+        padded.assign(static_cast<std::size_t>(input.channels) * paddedHeight * paddedWidth, 0.0f);
+        for (int c = 0; c < input.channels; ++c)
         {
-            std::memcpy(
-                padded.data() + (static_cast<std::size_t>(c) * paddedHeight + y + padHeight) * paddedWidth + padWidth,
-                input.Plane(c) + static_cast<std::size_t>(y) * input.width,
-                sizeof(float) * static_cast<std::size_t>(input.width)
-            );
+            for (int y = 0; y < input.height; ++y)
+            {
+                std::memcpy(
+                    padded.data() + (static_cast<std::size_t>(c) * paddedHeight + y + padHeight) * paddedWidth + padWidth,
+                    input.Plane(c) + static_cast<std::size_t>(y) * input.width,
+                    sizeof(float) * static_cast<std::size_t>(input.width)
+                );
+            }
         }
+        sourceData = padded.data();
     }
 
     const int kernelArea = layer.kernelHeight * layer.kernelWidth;
+    const std::size_t planeSize = static_cast<std::size_t>(paddedHeight) * paddedWidth;
+    const std::size_t outputSize = static_cast<std::size_t>(output.height) * output.width;
+    std::fill(output.data.begin(), output.data.end(), 0.0f);
 
     for (int o = 0; o < output.channels; ++o)
     {
         float* out = output.Plane(o);
+        const float* weights = layer.weights.data() + static_cast<std::size_t>(o) * input.channels * kernelArea;
 
         for (int c = 0; c < input.channels; ++c)
         {
-            const float* weights = layer.weights.data() + (static_cast<std::size_t>(o) * input.channels + c) * kernelArea;
-            const float* plane = padded.data() + static_cast<std::size_t>(c) * paddedHeight * paddedWidth;
+            const float* plane = sourceData + static_cast<std::size_t>(c) * planeSize;
+            const float* kernel = weights + static_cast<std::size_t>(c) * kernelArea;
+            if (kernelArea == 1 && padHeight == 0 && padWidth == 0)
+            {
+                const float weight = kernel[0];
+                for (std::size_t x = 0; x < outputSize; ++x)
+                    out[x] += weight * plane[x];
+                continue;
+            }
+
+            if (layer.kernelHeight == 3 && layer.kernelWidth == 3)
+            {
+                for (int y = 0; y < output.height; ++y)
+                {
+                    const float* row0 = plane + static_cast<std::size_t>(y) * paddedWidth;
+                    const float* row1 = row0 + paddedWidth;
+                    const float* row2 = row1 + paddedWidth;
+                    float* target = out + static_cast<std::size_t>(y) * output.width;
+                    for (int x = 0; x < output.width; ++x)
+                    {
+                        float value = target[x];
+                        value += kernel[0] * row0[x];
+                        value += kernel[1] * row0[x + 1];
+                        value += kernel[2] * row0[x + 2];
+                        value += kernel[3] * row1[x];
+                        value += kernel[4] * row1[x + 1];
+                        value += kernel[5] * row1[x + 2];
+                        value += kernel[6] * row2[x];
+                        value += kernel[7] * row2[x + 1];
+                        value += kernel[8] * row2[x + 2];
+                        target[x] = value;
+                    }
+                }
+                continue;
+            }
+
+            if (layer.kernelHeight == 1 && layer.kernelWidth == 3)
+            {
+                for (int y = 0; y < output.height; ++y)
+                {
+                    const float* row = plane + static_cast<std::size_t>(y) * paddedWidth;
+                    float* target = out + static_cast<std::size_t>(y) * output.width;
+                    for (int x = 0; x < output.width; ++x)
+                    {
+                        float value = target[x];
+                        value += kernel[0] * row[x];
+                        value += kernel[1] * row[x + 1];
+                        value += kernel[2] * row[x + 2];
+                        target[x] = value;
+                    }
+                }
+                continue;
+            }
 
             for (int ky = 0; ky < layer.kernelHeight; ++ky)
             {
                 for (int kx = 0; kx < layer.kernelWidth; ++kx)
                 {
-                    const float weight = weights[ky * layer.kernelWidth + kx];
-
+                    const float weight = kernel[ky * layer.kernelWidth + kx];
                     for (int y = 0; y < output.height; ++y)
                     {
                         const float* source = plane + static_cast<std::size_t>(y + ky) * paddedWidth + kx;
                         float* target = out + static_cast<std::size_t>(y) * output.width;
-
                         for (int x = 0; x < output.width; ++x)
                             target[x] += weight * source[x];
                     }
@@ -279,21 +334,16 @@ LineReader::Tensor LineReader::Convolve(const Tensor& input, const Layer& layer)
         }
 
         const float bias = layer.bias[static_cast<std::size_t>(o)];
-        const std::size_t size = static_cast<std::size_t>(output.height) * output.width;
-
-        for (std::size_t i = 0; i < size; ++i)
+        for (std::size_t x = 0; x < outputSize; ++x)
         {
-            const float value = out[i] + bias;
-            out[i] = layer.relu ? std::max(0.0f, value) : value;
+            const float value = out[x] + bias;
+            out[x] = layer.relu ? std::max(0.0f, value) : value;
         }
     }
-
-    return output;
 }
 
-LineReader::Tensor LineReader::Pool(const Tensor& input, int poolHeight, int poolWidth)
+void LineReader::Pool(const Tensor& input, int poolHeight, int poolWidth, Tensor& output)
 {
-    Tensor output;
     output.channels = input.channels;
     output.height = input.height / poolHeight;
     output.width = input.width / poolWidth;
@@ -326,8 +376,6 @@ LineReader::Tensor LineReader::Pool(const Tensor& input, int poolHeight, int poo
             }
         }
     }
-
-    return output;
 }
 
 LineReader::Tensor LineReader::InputTensor(const cv::Mat& prepared) const
@@ -358,13 +406,19 @@ LineReader::Result LineReader::Read(const cv::Mat& gray) const
         return {};
 
     Tensor tensor = InputTensor(prepared);
+    Tensor scratch;
+    std::vector<float> padded;
 
     for (const Layer& layer : layers_)
     {
-        tensor = Convolve(tensor, layer);
+        Convolve(tensor, layer, scratch, padded);
+        std::swap(tensor, scratch);
 
         if (layer.poolHeight > 1 || layer.poolWidth > 1)
-            tensor = Pool(tensor, layer.poolHeight, layer.poolWidth);
+        {
+            Pool(tensor, layer.poolHeight, layer.poolWidth, scratch);
+            std::swap(tensor, scratch);
+        }
     }
 
     return Decode(tensor, std::min(tensor.width, prepared.cols / stride_));

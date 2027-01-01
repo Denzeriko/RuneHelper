@@ -49,16 +49,26 @@ bool OcrPipeline::LoadLanguage(const std::string& language)
     if (!ocr_.Init(model))
         return false;
 
-    const bool recipesLoaded = recipes_.Load();
+    const auto& recipes = SharedRecipeDatabase();
 
     if (language == "en")
         return true;
 
-    if (recipesLoaded)
-        translations_ = recipes_.Translations(language);
+    if (recipes.Loaded())
+        translations_ = recipes.Translations(language);
 
     LOG_INFO("OCR: game language '" + language + "', " + std::to_string(translations_.Size()) + " item names to translate");
     return true;
+}
+
+std::pair<std::uint64_t, std::uint64_t> OcrPipeline::FrameRevision() const
+{
+    return { prices_.Version(), features_.FrameRevision() };
+}
+
+bool OcrPipeline::NeedsFrame() const
+{
+    return features_.NeedsFrame();
 }
 
 std::vector<LootLine> OcrPipeline::RecognizeLoot(const cv::Mat& image, OcrRowCache& rowCache, bool saveDebug)
@@ -75,6 +85,7 @@ OcrPipelineResult OcrPipeline::BuildFrame(
 )
 {
     std::vector<FrameRow> rows = ParseLootRows(loot, region, config, translations_.Empty() ? nullptr : &translations_);
+    const auto& recipes = SharedRecipeDatabase();
     const bool priceSearchEnabled = config.priceSearchEnabled;
     const bool pricesLoaded = priceSearchEnabled && prices_.Status().priceCount > 0;
 
@@ -84,7 +95,7 @@ OcrPipelineResult OcrPipeline::BuildFrame(
             row.price = prices_.Resolve(row.name, row.quantity);
 
         row.missingPrice =
-            pricesLoaded && !row.price.unitEx && recipes_.Loaded() && recipes_.FindRecipe(row.name, row.quantity) != nullptr;
+            pricesLoaded && !row.price.unitEx && recipes.Loaded() && recipes.FindRecipe(row.name, row.quantity) != nullptr;
     }
 
     OcrPipelineResult result;

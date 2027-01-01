@@ -44,6 +44,7 @@ struct ProviderControl
     std::deque<Reply> replies;
     bool cancelled = false;
     bool returnAfterCancel = false;
+    bool throwAfterCancel = false;
 
     void WaitForCalls(std::size_t count)
     {
@@ -79,6 +80,8 @@ public:
         if (stop.stop_requested())
         {
             control_->cancelled = true;
+            if (control_->throwAfterCancel)
+                throw std::runtime_error("late cancelled download failed");
             return control_->returnAfterCancel ? FreshPrices() : PriceTable{};
         }
 
@@ -364,13 +367,14 @@ void TestLeagueSwitch()
     for (bool returnToOriginal : { false, true })
     {
         Fixture fixture;
+        fixture.provider->returnAfterCancel = true;
         fixture.Begin();
         fixture.cache->SetLeague("B");
         if (returnToOriginal)
             fixture.cache->SetLeague("A");
         const auto version = fixture.cache->Version();
-        fixture.provider->Respond(FreshPrices());
         fixture.Wait();
+        Require(fixture.provider->cancelled, "league switch did not cancel the old download");
         Require(
             fixture.cache->GetPrice("Runic Alloy") == (returnToOriginal ? 10.0 : 99.0),
             "request from before the league switch replaced current prices"
@@ -384,10 +388,11 @@ void TestStaleFailure()
     for (bool throws : { false, true })
     {
         Fixture fixture;
+        fixture.provider->throwAfterCancel = throws;
         fixture.Begin();
         fixture.cache->SetLeague("Missing");
-        fixture.provider->Respond({}, throws);
         fixture.Wait();
+        Require(fixture.provider->cancelled, "league switch did not cancel the old download");
         const auto status = fixture.cache->Status();
         Require(
             !status.refreshFailed && status.priceCount == 0 && status.updatedAt == 0,

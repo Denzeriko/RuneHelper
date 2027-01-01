@@ -4,6 +4,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <utility>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -318,7 +320,10 @@ struct PortalScreenCast::Impl
     std::mutex frameMutex;
     std::atomic<long long> frameWantedAtMs{ 0 };
     long long lastFrameAtMs = 0;
-    cv::Mat frame;
+    PortalFrame frame;
+    PortalFrameRequest request;
+    std::uint64_t requestVersion = 0;
+    bool active = true;
     cv::Point position{ 0, 0 };
     bool hasPosition = false;
     cv::Size logicalSize;
@@ -330,6 +335,7 @@ struct PortalScreenCast::Impl
     std::optional<dbus_uint32_t> StartStream(const std::string& sender, std::string& restoreToken);
     bool OpenPipeWireRemote();
     bool ConnectStream(dbus_uint32_t nodeId);
+    void SetActive(bool enabled);
     void AppendSessionHandle(DBusMessageIter* args) const;
 
     void OnParamChanged(std::uint32_t id, const spa_pod* param);
@@ -404,53 +410,112 @@ void PortalScreenCast::Impl::OnParamChanged(std::uint32_t id, const spa_pod* par
     );
 }
 
+namespace
+{
+cv::Rect ToFramePixels(const cv::Rect& logicalRect, const cv::Size& logical, const cv::Size& frame)
+{
+    if (logical == frame)
+        return logicalRect;
+
+    const double scaleX = static_cast<double>(frame.width) / logical.width;
+    const double scaleY = static_cast<double>(frame.height) / logical.height;
+    const int left = static_cast<int>(std::floor(logicalRect.x * scaleX));
+    const int top = static_cast<int>(std::floor(logicalRect.y * scaleY));
+    const int right = static_cast<int>(std::ceil((logicalRect.x + logicalRect.width) * scaleX));
+    const int bottom = static_cast<int>(std::ceil((logicalRect.y + logicalRect.height) * scaleY));
+    return cv::Rect(left, top, right - left, bottom - top) & cv::Rect(0, 0, frame.width, frame.height);
+}
+}
+
 void PortalScreenCast::Impl::OnProcess()
 {
     pw_buffer* buffer = pw_stream_dequeue_buffer(stream);
-
     if (!buffer)
         return;
 
-    spa_buffer* spaBuffer = buffer->buffer;
+    struct Requeue
+    {
+        pw_stream* stream;
+        pw_buffer* buffer;
+
+        ~Requeue() { pw_stream_queue_buffer(stream, buffer); }
+    } requeue{ stream, buffer };
 
     const long long now = NowMs();
-    const bool wanted = now - frameWantedAtMs.load() <= kFrameWantedWindowMs;
     const spa_fraction rate = format.info.raw.framerate;
-    const bool highRate = rate.num > static_cast<std::uint64_t>(rate.denom) * PortalVideoFormat::kMaxProcessingFrameRate;
-    const bool due = !highRate || now - lastFrameAtMs >= kFrameIntervalMs;
+    const bool highRate = rate.num == 0 || rate.denom == 0 ||
+                          rate.num > static_cast<std::uint64_t>(rate.denom) * PortalVideoFormat::kMaxProcessingFrameRate;
+    if (now - frameWantedAtMs.load() > kFrameWantedWindowMs || (highRate && now - lastFrameAtMs < kFrameIntervalMs))
+        return;
 
-    if (wanted && due && spaBuffer->n_datas > 0)
+    spa_buffer* spaBuffer = buffer->buffer;
+    if (spaBuffer->n_datas == 0)
+        return;
+
+    const spa_data& data = spaBuffer->datas[0];
+    const int width = static_cast<int>(format.info.raw.size.width);
+    const int height = static_cast<int>(format.info.raw.size.height);
+    const int stride = data.chunk && data.chunk->stride > 0 ? data.chunk->stride : width * 4;
+    if (width <= 0 || height <= 0 || !HoldsFrame(data, width, height, stride))
+        return;
+
+    PortalFrameRequest requested;
+    std::uint64_t version;
     {
-        const spa_data& data = spaBuffer->datas[0];
-        const int width = static_cast<int>(format.info.raw.size.width);
-        const int height = static_cast<int>(format.info.raw.size.height);
-        const int stride = data.chunk && data.chunk->stride > 0 ? data.chunk->stride : width * 4;
-
-        if (width > 0 && height > 0 && HoldsFrame(data, width, height, stride))
-        {
-            unsigned char* pixels = static_cast<unsigned char*>(data.data) + data.chunk->offset;
-            cv::Mat wrapped(height, width, CV_8UC4, pixels, static_cast<std::size_t>(stride));
-            cv::Mat converted;
-
-            switch (format.info.raw.format)
-            {
-            case SPA_VIDEO_FORMAT_BGRx:
-            case SPA_VIDEO_FORMAT_BGRA: cv::cvtColor(wrapped, converted, cv::COLOR_BGRA2GRAY); break;
-            case SPA_VIDEO_FORMAT_RGBx:
-            case SPA_VIDEO_FORMAT_RGBA: cv::cvtColor(wrapped, converted, cv::COLOR_RGBA2GRAY); break;
-            default: converted = cv::Mat(); break;
-            }
-
-            if (!converted.empty())
-            {
-                std::lock_guard lock(frameMutex);
-                frame = converted;
-                lastFrameAtMs = now;
-            }
-        }
+        std::lock_guard lock(frameMutex);
+        requested = request;
+        version = requestVersion;
     }
 
-    pw_stream_queue_buffer(stream, buffer);
+    PortalFrame converted;
+    converted.pixelSize = cv::Size(width, height);
+    converted.logicalSize = requested.logicalSize;
+    if (converted.logicalSize.empty() && converted.pixelSize == requested.fallbackPhysicalSize)
+        converted.logicalSize = requested.fallbackLogicalSize;
+    if (converted.logicalSize.empty())
+        converted.logicalSize = converted.pixelSize;
+
+    const cv::Rect clipped = requested.region & cv::Rect(cv::Point(), converted.logicalSize);
+    if (!clipped.empty())
+    {
+        const cv::Rect pixels = ToFramePixels(clipped, converted.logicalSize, converted.pixelSize);
+        if (pixels.empty())
+            return;
+
+        unsigned char* pixelsData = static_cast<unsigned char*>(data.data) + data.chunk->offset;
+        const cv::Mat wrapped(height, width, CV_8UC4, pixelsData, static_cast<std::size_t>(stride));
+        switch (format.info.raw.format)
+        {
+        case SPA_VIDEO_FORMAT_BGRx:
+        case SPA_VIDEO_FORMAT_BGRA: cv::cvtColor(wrapped(pixels), converted.gray, cv::COLOR_BGRA2GRAY); break;
+        case SPA_VIDEO_FORMAT_RGBx:
+        case SPA_VIDEO_FORMAT_RGBA: cv::cvtColor(wrapped(pixels), converted.gray, cv::COLOR_RGBA2GRAY); break;
+        default: return;
+        }
+        if (converted.gray.size() != clipped.size())
+            cv::resize(converted.gray, converted.gray, clipped.size(), 0, 0, cv::INTER_AREA);
+    }
+
+    std::lock_guard lock(frameMutex);
+    if (requestVersion == version && frameWantedAtMs.load() != 0)
+    {
+        frame = std::move(converted);
+        lastFrameAtMs = now;
+    }
+}
+
+void PortalScreenCast::Impl::SetActive(bool enabled)
+{
+    if (active == enabled || !loop || !stream)
+        return;
+
+    pw_thread_loop_lock(loop);
+    const int result = pw_stream_set_active(stream, enabled);
+    pw_thread_loop_unlock(loop);
+    if (result < 0)
+        streamFailed = true;
+    else
+        active = enabled;
 }
 
 PortalScreenCast::PortalScreenCast() : impl_(std::make_unique<Impl>()) {}
@@ -480,20 +545,38 @@ bool PortalScreenCast::Cancelled() const
     return impl_->cancelled.load();
 }
 
-cv::Mat PortalScreenCast::LatestFrame()
+void PortalScreenCast::Suspend()
+{
+    if (!impl_->running.load())
+        return;
+
+    if (impl_->active)
+    {
+        impl_->frameWantedAtMs = 0;
+        impl_->SetActive(false);
+        std::lock_guard lock(impl_->frameMutex);
+        impl_->frame = {};
+        ++impl_->requestVersion;
+    }
+}
+
+PortalFrame PortalScreenCast::LatestFrame(const PortalFrameRequest& request)
 {
     const long long now = NowMs();
-    const long long previous = impl_->frameWantedAtMs.exchange(now);
-
-    std::lock_guard lock(impl_->frameMutex);
-
-    if (now - previous > kFrameWantedWindowMs)
+    PortalFrame frame;
     {
-        impl_->frame.release();
-        return {};
+        std::lock_guard lock(impl_->frameMutex);
+        const long long previous = impl_->frameWantedAtMs.exchange(now);
+        if (request != impl_->request || previous == 0 || now - previous > kFrameWantedWindowMs)
+        {
+            impl_->request = request;
+            ++impl_->requestVersion;
+            impl_->frame = {};
+        }
+        frame = impl_->frame;
     }
-
-    return impl_->frame;
+    impl_->SetActive(true);
+    return frame;
 }
 
 cv::Point PortalScreenCast::FramePosition() const
@@ -915,12 +998,15 @@ void PortalScreenCast::Stop()
 
     {
         std::lock_guard lock(impl_->frameMutex);
-        impl_->frame.release();
+        impl_->frame = {};
+        impl_->request = {};
+        ++impl_->requestVersion;
     }
 
     impl_->frameWantedAtMs = 0;
     impl_->lastFrameAtMs = 0;
     impl_->streamFailed = false;
+    impl_->active = true;
     impl_->position = {};
     impl_->hasPosition = false;
     impl_->logicalSize = {};
