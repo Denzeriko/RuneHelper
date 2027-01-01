@@ -2,16 +2,17 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 
 #include "core/Feature.h"
+#include "ocr/NameMatcher.h"
 #include "price/PriceService.h"
 
 struct ItemPriceDiagnostic
 {
     bool parsed = false;
-    std::string clipboardHeader;
     std::string itemClass;
     std::string rarity;
     std::string name;
@@ -23,9 +24,7 @@ struct ItemPriceDiagnostic
     int quantity = 1;
     int confidence = 0;
     std::optional<double> unitEx;
-    std::size_t priceCount = 0;
-    bool priceDataDownloading = false;
-    bool priceRefreshFailed = false;
+    PriceStatus status;
 };
 
 class CurrencyPriceFeature : public Feature
@@ -35,19 +34,20 @@ public:
 
     std::string Name() const override { return "currency_price"; }
 
-    bool Init(ConfigManager& configManager) override;
-    void Tick() override;
+    void Tick(const AppConfig& config) override;
     void OnCopiedItem(const CopiedItem& copied, const AppConfig& config) override;
-    void AppendOverlay(OverlayFrame& frame, const AppConfig& config) const override;
+    std::optional<OverlayPanelKey> PanelKey(const AppConfig& config, std::chrono::steady_clock::time_point now) const override;
+    OverlayPanel BuildPanel(const OverlayPanelKey& key, const std::vector<OverlayPanel>& panels) const override;
     void DrawDebug(UIManager& manager) override;
 
 private:
-    ResolvedPrice ResolveCopiedName(const std::string& name);
+    void RefreshPrice(ItemPriceDiagnostic& diagnostic, const AppConfig& config);
+    ResolvedPrice ResolveCopiedName(const PriceSnapshot& prices, const std::string& name) const;
 
     PriceService& prices_;
+    std::uint64_t priceVersion_ = 0;
     std::string translationLanguage_;
     NameMatcher translations_;
-    ConfigManager* configManager_ = nullptr;
     std::string itemName_;
     std::string itemBase_;
     std::optional<ItemPriceDiagnostic> lastDiagnostic_;
@@ -63,5 +63,6 @@ private:
     int cursorAnchorX_ = 0;
     int cursorAnchorY_ = 0;
     bool hasCursorAnchor_ = false;
+    std::uint64_t panelRevision_ = 0;
     std::chrono::steady_clock::time_point visibleUntil_{};
 };

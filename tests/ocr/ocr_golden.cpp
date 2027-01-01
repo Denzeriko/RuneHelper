@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "OcrScoring.h"
+#include "common/AtomicFile.h"
 #include "ocr/NameMatcher.h"
 #include "ocr/OCR.h"
 #include "platform/linux/ResourceHelper.h"
@@ -181,8 +182,6 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    fs::create_directories(golden);
-
     int failed = 0;
     Score total;
     std::vector<std::string> issues;
@@ -197,15 +196,39 @@ int main(int argc, char** argv)
 
         const std::vector<TruthRow> expectedRows = LoadTruth(truth / (relative.string() + ".txt"));
 
-        if (!expectedRows.empty())
-            total.Add(ScorePanel(expectedRows, rows, knownNames, issues));
+        if (expectedRows.empty())
+        {
+            std::printf("MISSING truth for %s\n", name.c_str());
+            ++failed;
+            continue;
+        }
+
+        const Score score = ScorePanel(expectedRows, rows, knownNames, issues);
+        total.Add(score);
+        if (score.truthRows == 0 && score.textRows == 0)
+        {
+            std::printf("NO CHECKABLE rows in %s\n", name.c_str());
+            ++failed;
+            continue;
+        }
+        if (score.missed || score.priced != score.truthRows || score.exactQuantity != score.truthRows ||
+            score.correctTextRows != score.textRows || (score.textRows > 0 && score.phantom))
+        {
+            std::printf("INCORRECT item or quantity in %s\n", name.c_str());
+            ++failed;
+            continue;
+        }
 
         if (bless)
         {
-            fs::create_directories(expectedPath.parent_path());
-
-            std::ofstream out(expectedPath, std::ios::binary | std::ios::trunc);
-            out << actual;
+            std::error_code ec;
+            fs::create_directories(expectedPath.parent_path(), ec);
+            if (ec || !WriteFileAtomic(expectedPath, actual))
+            {
+                std::printf("WRITE FAILED %s\n", expectedPath.string().c_str());
+                ++failed;
+                continue;
+            }
             std::printf("blessed %s\n", name.c_str());
             continue;
         }
@@ -230,7 +253,7 @@ int main(int argc, char** argv)
         ++failed;
     }
 
-    if (total.truthRows > 0)
+    if (total.truthRows > 0 || total.textRows > 0)
     {
         std::printf("\naccuracy against %s\n", truth.string().c_str());
 
@@ -238,6 +261,8 @@ int main(int argc, char** argv)
             std::printf("%s\n", issue.c_str());
 
         std::printf("\n  rows the tool should report  %d\n", total.truthRows);
+        if (total.textRows > 0)
+            std::printf("  unpriced text and quantity    %d/%d\n", total.correctTextRows, total.textRows);
         std::printf("  rows with no data behind them %d\n", total.ignorableRows);
         std::printf("  rows the detector produced   %d\n", total.detectedRows);
         std::printf("  phantom rows                 %d\n", total.phantom);
@@ -247,10 +272,7 @@ int main(int argc, char** argv)
         std::printf("  priced as the right item     %d/%d\n", total.priced, total.truthRows);
     }
 
-    if (bless)
-        return 0;
-
-    std::printf("\n%d of %zu images changed\n", failed, images.size());
+    std::printf("\n%d of %zu images failed\n", failed, images.size());
 
     return failed == 0 ? 0 : 1;
 }

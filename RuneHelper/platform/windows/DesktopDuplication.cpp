@@ -9,6 +9,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "common/Logger.h"
+#include "platform/CaptureGeometry.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -26,14 +27,9 @@ void LogFailure(const char* what, HRESULT hr)
     LOG_ERROR(buffer);
 }
 
-bool IntersectsOutput(const cv::Rect& region, const RECT& rc)
+bool OutputContains(const cv::Rect& region, const RECT& rc)
 {
-    const int left = region.x;
-    const int top = region.y;
-    const int right = region.x + region.width;
-    const int bottom = region.y + region.height;
-
-    return left < rc.right && right > rc.left && top < rc.bottom && bottom > rc.top;
+    return OutputCoversRegion(cv::Rect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top), region);
 }
 
 bool IsRecoverableDxgiError(HRESULT hr)
@@ -69,8 +65,8 @@ bool DesktopDuplication::HasCachedFrame(const cv::Rect& region) const
 
 bool DesktopDuplication::CoversRegion(const cv::Rect& region) const
 {
-    return initialized_ && region.x >= outputLeft_ && region.y >= outputTop_ && region.x + region.width <= outputRight_ &&
-           region.y + region.height <= outputBottom_;
+    return initialized_ &&
+           OutputCoversRegion({ outputLeft_, outputTop_, outputRight_ - outputLeft_, outputBottom_ - outputTop_ }, region);
 }
 
 bool DesktopDuplication::InitForRegion(const cv::Rect& region)
@@ -134,7 +130,7 @@ bool DesktopDuplication::InitForRegion(const cv::Rect& region)
                 " bottom=" + std::to_string(rc.bottom)
             );
 
-            if (!IntersectsOutput(region, rc))
+            if (!OutputContains(region, rc))
                 continue;
 
             selectedAdapter = adapter;
@@ -232,8 +228,15 @@ cv::Mat DesktopDuplication::CaptureRegion(const cv::Rect& region)
 
     if (!CoversRegion(region))
     {
-        Shutdown();
-
+        const HMONITOR monitor = MonitorFromPoint({ region.x, region.y }, MONITOR_DEFAULTTONULL);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!monitor || !GetMonitorInfoW(monitor, &info) || !OutputContains(region, info.rcMonitor))
+        {
+            if (initialized_)
+                Shutdown();
+            return {};
+        }
         if (!InitForRegion(region))
             return {};
     }

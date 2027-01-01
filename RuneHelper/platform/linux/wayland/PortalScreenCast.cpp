@@ -316,6 +316,7 @@ struct PortalScreenCast::Impl
     std::atomic<bool> running{ false };
     std::atomic<bool> cancelled{ false };
     std::atomic<bool> streamFailed{ false };
+    std::atomic<bool> streaming{ false };
 
     std::mutex frameMutex;
     std::atomic<long long> frameWantedAtMs{ 0 };
@@ -360,8 +361,10 @@ void PortalScreenCast::Impl::Process(void* data)
 
 void PortalScreenCast::Impl::StateChanged(void* data, pw_stream_state old, pw_stream_state state, const char* error)
 {
+    auto& self = *static_cast<Impl*>(data);
+    self.streaming = state == PW_STREAM_STATE_STREAMING;
     if (state == PW_STREAM_STATE_ERROR || (state == PW_STREAM_STATE_UNCONNECTED && old != PW_STREAM_STATE_UNCONNECTED))
-        static_cast<Impl*>(data)->streamFailed = true;
+        self.streamFailed = true;
 
     RunLoggingExceptions(
         "Portal screencast state_changed",
@@ -401,6 +404,12 @@ void PortalScreenCast::Impl::OnParamChanged(std::uint32_t id, const spa_pod* par
     if (spa_format_video_raw_parse(param, &info.info.raw) < 0)
         return;
 
+    {
+        std::lock_guard lock(frameMutex);
+        frame = {};
+        ++requestVersion;
+    }
+    lastFrameAtMs = 0;
     format = info;
 
     LOG_INFO(
@@ -443,8 +452,8 @@ void PortalScreenCast::Impl::OnProcess()
 
     const long long now = NowMs();
     const spa_fraction rate = format.info.raw.framerate;
-    const bool highRate = rate.num == 0 || rate.denom == 0 ||
-                          rate.num > static_cast<std::uint64_t>(rate.denom) * PortalVideoFormat::kMaxProcessingFrameRate;
+    const bool highRate =
+        rate.denom != 0 && rate.num > static_cast<std::uint64_t>(rate.denom) * PortalVideoFormat::kMaxProcessingFrameRate;
     if (now - frameWantedAtMs.load() > kFrameWantedWindowMs || (highRate && now - lastFrameAtMs < kFrameIntervalMs))
         return;
 
@@ -469,6 +478,8 @@ void PortalScreenCast::Impl::OnProcess()
 
     PortalFrame converted;
     converted.pixelSize = cv::Size(width, height);
+    converted.receivedAtMs = now;
+    converted.variableRate = rate.num == 0 || rate.denom == 0;
     converted.logicalSize = requested.logicalSize;
     if (converted.logicalSize.empty() && converted.pixelSize == requested.fallbackPhysicalSize)
         converted.logicalSize = requested.fallbackLogicalSize;
@@ -530,6 +541,11 @@ bool PortalScreenCast::IsRunning() const
     return impl_->running.load();
 }
 
+bool PortalScreenCast::IsStreaming() const
+{
+    return impl_->streaming.load();
+}
+
 bool PortalScreenCast::HasFailed() const
 {
     return impl_->streamFailed.load();
@@ -564,10 +580,12 @@ PortalFrame PortalScreenCast::LatestFrame(const PortalFrameRequest& request)
 {
     const long long now = NowMs();
     PortalFrame frame;
+    bool restart = false;
     {
         std::lock_guard lock(impl_->frameMutex);
         const long long previous = impl_->frameWantedAtMs.exchange(now);
-        if (request != impl_->request || previous == 0 || now - previous > kFrameWantedWindowMs)
+        restart = impl_->frame.Expired(now, IsStreaming());
+        if (restart || request != impl_->request || previous == 0 || now - previous > kFrameWantedWindowMs)
         {
             impl_->request = request;
             ++impl_->requestVersion;
@@ -575,6 +593,8 @@ PortalFrame PortalScreenCast::LatestFrame(const PortalFrameRequest& request)
         }
         frame = impl_->frame;
     }
+    if (restart)
+        impl_->SetActive(false);
     impl_->SetActive(true);
     return frame;
 }
@@ -1006,6 +1026,7 @@ void PortalScreenCast::Stop()
     impl_->frameWantedAtMs = 0;
     impl_->lastFrameAtMs = 0;
     impl_->streamFailed = false;
+    impl_->streaming = false;
     impl_->active = true;
     impl_->position = {};
     impl_->hasPosition = false;

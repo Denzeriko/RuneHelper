@@ -14,6 +14,7 @@ namespace
 constexpr int kPollIntervalMs = 100;
 constexpr int kMinOcrGapMs = 600;
 constexpr int kMaxOcrDelayMs = 1500;
+constexpr std::chrono::seconds kOcrRecheckInterval{ 5 };
 constexpr int kEmptyOverlayFramesBeforeClear = 3;
 constexpr int kCaptureFailuresBeforeWarning = 3;
 constexpr int kOverlayYJitter = 3;
@@ -69,67 +70,76 @@ void OcrService::Stop()
 
 void OcrService::RequestSingleSnapshot()
 {
-    Enqueue(Command::SingleSnapshot);
-}
-
-void OcrService::RequestDebugDump()
-{
-    Enqueue(Command::DebugDump);
-}
-
-void OcrService::Enqueue(Command command)
-{
-    if (!running_.load())
-        return;
-
     {
         std::lock_guard lock(commandMutex_);
-        if (!running_.load())
+        if (!running_)
             return;
-        if (std::find(commands_.begin(), commands_.end(), command) == commands_.end())
-            commands_.push_back(command);
+        snapshotRequested_ = true;
     }
-
     commandCondition_.notify_one();
+}
+
+std::future<bool> OcrService::RequestDebugDump(std::chrono::steady_clock::time_point deadline)
+{
+    DumpRequest request{ deadline, {} };
+    auto result = request.result.get_future();
+    {
+        std::lock_guard lock(commandMutex_);
+        if (!running_ || std::chrono::steady_clock::now() >= deadline)
+        {
+            request.result.set_value(false);
+            return result;
+        }
+        if (queuedDump_)
+            queuedDump_->result.set_value(false);
+        queuedDump_ = std::move(request);
+    }
+    commandCondition_.notify_one();
+    return result;
+}
+
+void OcrService::FinishDump(bool saved)
+{
+    if (activeDump_)
+    {
+        activeDump_->result.set_value(saved);
+        activeDump_.reset();
+    }
 }
 
 bool OcrService::DrainCommands()
 {
-    std::deque<Command> commands;
-
+    std::lock_guard lock(commandMutex_);
+    bool requested = std::exchange(snapshotRequested_, false);
+    if (queuedDump_)
     {
-        std::lock_guard lock(commandMutex_);
-        commands.swap(commands_);
+        if (std::chrono::steady_clock::now() >= queuedDump_->deadline)
+        {
+            queuedDump_->result.set_value(false);
+            queuedDump_.reset();
+        }
+        else
+        {
+            FinishDump(false);
+            activeDump_.swap(queuedDump_);
+            requested = true;
+        }
     }
-
-    bool snapshotRequested = false;
-
-    for (const Command command : commands)
-    {
-        snapshotRequested = true;
+    if (requested)
         forceOcr_ = true;
-
-        if (command == Command::DebugDump)
-            debugDumpRequested_ = true;
-    }
-
-    return snapshotRequested;
+    return requested;
 }
 
 void OcrService::WaitForWork(int milliseconds)
 {
     std::unique_lock lock(commandMutex_);
-    commandCondition_.wait_for(lock, std::chrono::milliseconds(milliseconds), [this] { return !running_ || !commands_.empty(); });
+    commandCondition_
+        .wait_for(lock, std::chrono::milliseconds(milliseconds), [this] { return !running_ || snapshotRequested_ || queuedDump_; });
 }
 
 OcrStatus OcrService::Status() const
 {
     return { state_.load(), captureFailing_.load(), waitingForGame_.load() };
-}
-
-unsigned OcrService::DebugDumpsWritten() const
-{
-    return debugDumpsWritten_.load();
 }
 
 bool OcrService::ConsumeDebugData(DebugData& data)
@@ -181,6 +191,7 @@ void OcrService::ResetFrameState()
     builtConfig_.reset();
     builtOverlayEmpty_ = true;
     lastOcrAt_ = {};
+    nextRowRefresh_ = {};
     captureFailures_ = 0;
     captureFailing_ = false;
     frameErrorReported_ = false;
@@ -208,42 +219,61 @@ bool OcrService::PauseForGame(const AppConfig& config, bool snapshot)
     return pause;
 }
 
-void OcrService::ProcessFrame(const cv::Rect& region, const AppConfig& config, const std::stop_token& stop)
+void OcrService::CaptureFailed()
+{
+    forceOcr_ = true;
+    if (captureFailures_ < kCaptureFailuresBeforeWarning)
+        ++captureFailures_;
+    if (captureFailures_ == kCaptureFailuresBeforeWarning)
+    {
+        FinishDump(false);
+        if (!captureFailing_.exchange(true))
+        {
+            ClearOverlayTexts();
+            lastLoot_.clear();
+            rowCache_.Reset();
+            frameDiffer_.Reset();
+        }
+    }
+}
+
+void OcrService::ProcessFrame(cv::Rect region, const AppConfig& config, const std::stop_token& stop)
 {
     cv::Mat gray = screenCapture_->CaptureRegion(region, stop);
 
     if (stop.stop_requested())
         return;
 
+    if (activeDump_ && std::chrono::steady_clock::now() >= activeDump_->deadline)
+        FinishDump(false);
+
     if (gray.empty())
     {
-        if (captureFailures_ < kCaptureFailuresBeforeWarning)
-            ++captureFailures_;
-
-        if (captureFailures_ >= kCaptureFailuresBeforeWarning)
-        {
-            captureFailing_ = true;
-            forceOcr_ = true;
-        }
-
+        CaptureFailed();
         return;
     }
 
-    captureFailures_ = 0;
-    captureFailing_ = false;
+    if (!lastCaptureRegion_ || *lastCaptureRegion_ != region)
+    {
+        ResetFrameState();
+        ClearOverlayTexts();
+        lastCaptureRegion_ = region;
+        forceOcr_ = true;
+    }
 
     const bool textDisappeared = frameDiffer_.OcrTextDisappeared(gray, lastLoot_);
 
     const bool recognize = NeedsOcr(gray) || textDisappeared;
     if (recognize)
     {
-        const bool dump = std::exchange(debugDumpRequested_, false);
-        lastLoot_ = pipeline_.RecognizeLoot(gray, rowCache_, dump);
+        bool saved = false;
+        if (activeDump_)
+            lastLoot_ = pipeline_.RecognizeLoot(gray, rowCache_, &saved, activeDump_->deadline);
+        else
+            lastLoot_ = pipeline_.RecognizeLoot(gray, rowCache_);
+        FinishDump(saved);
         frameDiffer_.StoreOcrFrame(gray);
         lastOcrAt_ = std::chrono::steady_clock::now();
-
-        if (dump)
-            ++debugDumpsWritten_;
     }
 
     const auto revision = pipeline_.FrameRevision();
@@ -268,19 +298,23 @@ void OcrService::ProcessFrame(const cv::Rect& region, const AppConfig& config, c
         PublishOverlayFrame({});
 
     frameDiffer_.StoreFrame(std::move(gray));
+    captureFailures_ = 0;
+    captureFailing_ = false;
 }
 
 bool OcrService::NeedsOcr(const cv::Mat& gray)
 {
-    if (forceOcr_)
+    const auto now = std::chrono::steady_clock::now();
+    if (forceOcr_ || (!lastLoot_.empty() && now >= nextRowRefresh_))
     {
         forceOcr_ = false;
+        rowCache_.Store({});
+        nextRowRefresh_ = now + kOcrRecheckInterval;
         return true;
     }
 
-    const auto sinceOcr = std::chrono::steady_clock::now() - lastOcrAt_;
-
-    if (sinceOcr < std::chrono::milliseconds(kMinOcrGapMs) || !frameDiffer_.ChangedSinceOcr(gray))
+    const auto sinceOcr = now - lastOcrAt_;
+    if (sinceOcr < std::chrono::milliseconds(kMinOcrGapMs) || !frameDiffer_.ChangedSinceOcr(gray, lastLoot_))
         return false;
 
     return frameDiffer_.IsSettled(gray) || sinceOcr >= std::chrono::milliseconds(kMaxOcrDelayMs);
@@ -301,6 +335,8 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
             singleSnapshotUntil_ = std::chrono::steady_clock::now() + kSnapshotDuration;
 
         const bool keepSnapshot = std::chrono::steady_clock::now() < singleSnapshotUntil_;
+        if (!keepSnapshot)
+            FinishDump(false);
         if (!config.ocrEnabled && !snapshotRequested && !keepSnapshot)
         {
             waitingForGame_ = false;
@@ -316,6 +352,8 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         {
             waitingForGame_ = false;
             ResetFrameState();
+            ClearOverlayTexts();
+            FinishDump(false);
             screenCapture_->Suspend();
             WaitForWork(kPollIntervalMs);
 
@@ -338,13 +376,6 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         }
 
         const cv::Rect region(config.regionX, config.regionY, config.regionW, config.regionH);
-        if (!lastCaptureRegion_ || *lastCaptureRegion_ != region)
-        {
-            ResetFrameState();
-            lastCaptureRegion_ = region;
-            forceOcr_ = true;
-        }
-
         try
         {
             ProcessFrame(region, config, stop);
@@ -352,7 +383,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         }
         catch (const std::exception& error)
         {
-            forceOcr_ = true;
+            CaptureFailed();
             if (!frameErrorReported_)
             {
                 frameErrorReported_ = true;
@@ -364,7 +395,7 @@ void OcrService::WorkerLoop(const std::stop_token& stop)
         }
         catch (...)
         {
-            forceOcr_ = true;
+            CaptureFailed();
             if (!frameErrorReported_)
             {
                 frameErrorReported_ = true;
@@ -382,9 +413,12 @@ void OcrService::ResetState(OcrState state)
     waitingForGame_ = false;
     {
         std::lock_guard lock(commandMutex_);
-        commands_.clear();
+        snapshotRequested_ = false;
+        if (queuedDump_)
+            queuedDump_->result.set_value(false);
+        queuedDump_.reset();
     }
-    debugDumpRequested_ = false;
+    FinishDump(false);
     singleSnapshotUntil_ = {};
     overlayDirty_ = false;
     debugDirty_ = false;

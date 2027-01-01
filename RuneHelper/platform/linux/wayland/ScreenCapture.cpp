@@ -16,6 +16,7 @@
 #include "common/AtomicFile.h"
 #include "common/Logger.h"
 #include "platform/PlatformPaths.h"
+#include "platform/CaptureGeometry.h"
 
 namespace
 {
@@ -358,7 +359,7 @@ bool StartPortal(PortalScreenCast& portal)
     return false;
 }
 
-cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
+cv::Mat CaptureViaPortal(cv::Rect& region, const std::stop_token& stop)
 {
     PortalScreenCast& portal = Portal();
 
@@ -396,6 +397,9 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
             std::this_thread::sleep_for(kFrameWaitStep);
     }
 
+    if (stop.stop_requested() || portal.Cancelled())
+        return {};
+
     if (portal.HasFailed())
     {
         PausePortal(portal);
@@ -404,13 +408,17 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
 
     if (frame.pixelSize.empty())
     {
-        LOG_ERROR("Portal screencast: no frame arrived from the stream");
+        if (!portal.IsStreaming())
+        {
+            LOG_ERROR("Portal screencast: no frame arrived from the stream");
+            PausePortal(portal);
+        }
         return {};
     }
 
     Retry() = {};
     const cv::Size logical = frame.logicalSize;
-    const cv::Rect clipped = request.region & cv::Rect(cv::Point(), logical);
+    const cv::Rect clipped = CapturedRegion(region, origin, logical);
 
     if (clipped.empty())
     {
@@ -452,10 +460,11 @@ cv::Mat CaptureViaPortal(const cv::Rect& region, const std::stop_token& stop)
         );
     }
 
+    region = clipped;
     return frame.gray;
 }
 
-cv::Mat Capture(const cv::Rect& region, const std::stop_token& stop)
+cv::Mat Capture(cv::Rect& region, const std::stop_token& stop)
 {
     if (UsePortal())
         return CaptureViaPortal(region, stop);
@@ -493,7 +502,7 @@ cv::Mat Capture(const cv::Rect& region, const std::stop_token& stop)
     }
 
     const cv::Rect bounds(output->x, output->y, output->LogicalWidth(), output->LogicalHeight());
-    const cv::Rect clipped = region & bounds;
+    const cv::Rect clipped = CapturedRegion(region, bounds.tl(), bounds.size());
 
     if (clipped.empty())
     {
@@ -521,11 +530,12 @@ cv::Mat Capture(const cv::Rect& region, const std::stop_token& stop)
     if (!result.empty() && (result.cols != local.width || result.rows != local.height))
         cv::resize(result, result, cv::Size(local.width, local.height), 0, 0, cv::INTER_AREA);
 
+    region = clipped;
     return result;
 }
 }
 
-cv::Mat CaptureRegion(const cv::Rect& region, const std::stop_token& stop)
+cv::Mat CaptureRegion(cv::Rect& region, const std::stop_token& stop)
 {
     return Capture(region, stop);
 }

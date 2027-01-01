@@ -46,9 +46,10 @@ public:
     std::string Name() const override { return "map_check"; }
 
     bool Init(ConfigManager& configManager) override;
-    void Tick() override;
+    void Tick(const AppConfig& config) override;
     void OnCopiedItem(const CopiedItem& copied, const AppConfig& config) override;
-    void AppendOverlay(OverlayFrame& frame, const AppConfig& config) const override;
+    std::optional<OverlayPanelKey> PanelKey(const AppConfig& config, std::chrono::steady_clock::time_point now) const override;
+    OverlayPanel BuildPanel(const OverlayPanelKey& key, const std::vector<OverlayPanel>& panels) const override;
 
     void DrawTab(UIManager& manager) override;
     void DrawTools(UIManager& manager) override;
@@ -61,6 +62,7 @@ private:
     void DrawNumericCondition(std::string_view pattern, MapRuleTarget target, double currentValue);
     void StoreSettings();
     void EvaluateItem();
+    bool UseCursorAnchor() const;
 
     struct LineMatch
     {
@@ -85,6 +87,7 @@ private:
     bool preview_ = false;
     bool cursorPosition_ = false;
     cv::Rect overlayArea_;
+    std::uint64_t panelRevision_ = 0;
     std::chrono::steady_clock::time_point visibleUntil_{};
     int cursorAnchorX_ = 0;
     int cursorAnchorY_ = 0;

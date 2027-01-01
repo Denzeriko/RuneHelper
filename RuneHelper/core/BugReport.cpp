@@ -102,7 +102,7 @@ std::string ReportFileName(const std::tm& time)
 }
 }
 
-std::optional<std::filesystem::path> WriteBugReport(const std::string& systemInfo)
+std::optional<std::filesystem::path> WriteBugReport(const std::string& systemInfo, bool includeOcr)
 {
     const std::filesystem::path& dataDir = GetUserDataDir();
     const std::tm now = LocalTimeNow();
@@ -115,7 +115,8 @@ std::optional<std::filesystem::path> WriteBugReport(const std::string& systemInf
     for (const char* log : kLogNames)
         AddFile(entries, dataDir / log, log, kMaxLogBytes);
 
-    AddFolder(entries, dataDir, dataDir / "ocr_debug" / "latest");
+    if (includeOcr)
+        AddFolder(entries, dataDir, dataDir / "ocr_debug" / "latest");
 
     const std::filesystem::path folder = dataDir / "reports";
     const std::filesystem::path report = folder / ReportFileName(now);

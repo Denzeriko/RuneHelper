@@ -86,9 +86,19 @@ bool OcrFrameDiffer::IsSettled(const cv::Mat& gray) const
     return SimilarImages(gray, lastGray_);
 }
 
-bool OcrFrameDiffer::ChangedSinceOcr(const cv::Mat& gray) const
+bool OcrFrameDiffer::ChangedSinceOcr(const cv::Mat& gray, const std::vector<LootLine>& loot) const
 {
-    return !SimilarImages(gray, lastOcrGray_);
+    if (!SimilarImages(gray, lastOcrGray_))
+        return true;
+
+    const cv::Rect bounds(0, 0, gray.cols, gray.rows);
+    for (const LootLine& line : loot)
+    {
+        const cv::Rect text = cv::Rect(line.x1, line.y1, line.x2 - line.x1, line.y2 - line.y1) & bounds;
+        if (!text.empty() && !SimilarImages(gray(text), lastOcrGray_(text)))
+            return true;
+    }
+    return false;
 }
 
 void OcrFrameDiffer::StoreFrame(cv::Mat gray)

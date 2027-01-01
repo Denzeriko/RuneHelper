@@ -10,10 +10,11 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <vector>
 
+#include "ocr/NameMatcher.h"
 #include "price/PriceProvider.h"
 #include "price/PriceStore.h"
+#include "price/ResolvedPrice.h"
 
 struct PriceStatus
 {
@@ -21,6 +22,24 @@ struct PriceStatus
     std::size_t priceCount = 0;
     std::int64_t updatedAt = 0;
     bool refreshFailed = false;
+};
+
+struct PriceSnapshot
+{
+    PriceSnapshot() = default;
+    explicit PriceSnapshot(PriceDump data);
+
+    std::optional<double> GetPrice(const std::string& itemName) const;
+
+    ResolvedPrice Resolve(const std::string& rawName, int quantity) const;
+
+    PriceDump dump;
+    NameMatcher names;
+    std::uint64_t version = 0;
+
+private:
+    mutable std::mutex namesMutex_;
+    mutable std::unordered_map<std::string, ResolvedPrice> resolvedNames_;
 };
 
 class PriceCache
@@ -39,9 +58,9 @@ public:
     PriceStatus Status() const;
     std::uint64_t Version() const;
 
-    std::optional<double> GetPrice(const std::string& itemName);
+    std::optional<double> GetPrice(const std::string& itemName) const;
     double DivineRate() const;
-    std::vector<std::string> GetAllItemNames() const;
+    std::shared_ptr<const PriceSnapshot> Snapshot(PriceStatus* status = nullptr) const;
 
 private:
     static int64_t NowUnix();
@@ -53,12 +72,8 @@ private:
 private:
     mutable std::mutex mutex_;
 
-    std::unordered_map<std::string, PriceInfo> prices_;
-    double divineToEx_ = 0.0;
-
-    std::uint64_t version_ = 0;
+    std::shared_ptr<const PriceSnapshot> snapshot_ = std::make_shared<PriceSnapshot>();
     std::uint64_t leagueVersion_ = 0;
-    int64_t dumpUpdatedAt_ = 0;
     int64_t refreshSeconds_ = 60LL * 60;
     int64_t lastFailureAt_ = 0;
     int failureStreak_ = 0;

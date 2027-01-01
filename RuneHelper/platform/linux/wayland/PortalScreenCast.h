@@ -20,6 +20,13 @@ struct PortalFrame
     cv::Mat gray;
     cv::Size logicalSize;
     cv::Size pixelSize;
+    long long receivedAtMs = 0;
+    bool variableRate = false;
+
+    bool Expired(long long nowMs, bool streaming) const
+    {
+        return receivedAtMs > 0 && !(variableRate && streaming) && nowMs - receivedAtMs >= 10000;
+    }
 };
 
 class PortalScreenCast
@@ -34,6 +41,7 @@ public:
     bool Start(std::string& restoreToken);
     void Stop();
     bool IsRunning() const;
+    bool IsStreaming() const;
     bool HasFailed() const;
 
     void Cancel();

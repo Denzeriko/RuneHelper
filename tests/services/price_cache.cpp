@@ -1,3 +1,4 @@
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -19,6 +20,7 @@
 
 #include "platform/PlatformPaths.h"
 #include "price/PriceCache.h"
+#include "price/PriceService.h"
 
 namespace
 {
@@ -476,11 +478,90 @@ void TestLateStoreRead()
     Require(fixture.cache->Version() == version, "obsolete disk read was published");
 }
 
+void TestPriceSnapshots()
+{
+    Fixture fixture;
+    fixture.Begin();
+    const auto cached = fixture.cache->Snapshot();
+    fixture.provider->Respond(FreshPrices());
+    fixture.Wait();
+    const auto fresh = fixture.cache->Snapshot();
+    Require(cached->version < fresh->version, "replacement did not advance the version");
+    Require(cached->GetPrice("Runic Alloy") == 10.0 && cached->names.FindBest("Old Item"), "refresh mutated an active reader");
+    Require(!fresh->names.FindBest("Old Item") && fresh->names.FindBest("New Item"), "new prices and index disagree");
+    fixture.cache->ForceRefreshAsync();
+    fixture.provider->WaitForCalls(2);
+    fixture.provider->Respond({ { { "Ancient Shard", { 35.0 } } }, 0.0, false });
+    fixture.Wait();
+    const auto merged = fixture.cache->Snapshot();
+    Require(
+        merged->names.FindBest("Ancient Shrd") && merged->names.FindBest("New Item") && merged->dump.divineToEx == 200.0,
+        "partial refresh lost prices or names"
+    );
+    Require(!fresh->GetPrice("Ancient Shard"), "partial update modified an older snapshot");
+}
+
+void TestConcurrentPriceLookup()
+{
+    AppConfig config;
+    config.ocrEnabled = config.currencyClipboardPriceEnabled = false;
+    PriceService prices;
+    for (const int price : { 10, 30 })
+    {
+        PriceDump dump;
+        dump.items["Runic Alloy"].ex = price;
+        dump.divineToEx = price * 10;
+        Require(JsonPriceStore{}.Save("Lookup" + std::to_string(price), dump), "lookup setup failed");
+    }
+
+    std::atomic<bool> invalid = false;
+    std::jthread reader(
+        [&](const std::stop_token& stop)
+        {
+            while (!stop.stop_requested())
+            {
+                const auto snapshot = prices.Snapshot();
+                const auto value = snapshot->Resolve("Runic All0y", 3);
+                const auto exact = snapshot->Resolve("Runic Alloy", 1);
+                if (value.unitEx && (value.name != "Runic Alloy" || value.totalEx != exact.totalEx * 3 ||
+                                     snapshot->dump.divineToEx != exact.totalEx * 10))
+                    invalid = true;
+            }
+        }
+    );
+
+    for (int i = 0; i < 40; ++i)
+    {
+        const int price = i % 2 == 0 ? 10 : 30;
+        config.priceLeague = "Lookup" + std::to_string(price);
+        const auto previous = prices.Snapshot();
+        prices.Apply(config);
+        PriceStatus status;
+        const auto current = prices.Snapshot(&status);
+        Require(status.priceCount == 1 && !status.downloading && !status.refreshFailed, "wrong snapshot status");
+        Require(current->Resolve("Runic Alloy", 1).totalEx == price, "exact match retained an old price");
+        Require(current->Resolve("Runic All0y", 2).totalEx == price * 2, "fuzzy lookup reused another league or stack size");
+        if (i > 0)
+        {
+            const double oldPrice = 40 - price;
+            Require(
+                previous->Resolve("Runic All0y", 2).totalEx == oldPrice * 2 && previous->dump.divineToEx == oldPrice * 10,
+                "a refresh changed prices during a lookup"
+            );
+        }
+    }
+    reader.request_stop();
+    reader.join();
+    Require(!invalid, "background lookup mixed price snapshots");
+}
+
 void TestCorruptJson()
 {
+    int index = 0;
     for (const char* content : { "{broken", "[]", R"({"items": []})", R"({"items": {"Runic Alloy": "bad"}})" })
     {
-        const auto path = GetUserDataDir() / "prices_dump_Broken.json";
+        const auto league = "Broken" + std::to_string(++index);
+        const auto path = GetUserDataDir() / ("prices_dump_" + league + ".json");
         {
             std::ofstream file(path);
             file << content;
@@ -488,12 +569,12 @@ void TestCorruptJson()
         }
         Fixture fixture;
         fixture.cache = std::make_unique<PriceCache>(std::make_unique<FakeProvider>(fixture.provider), CreatePriceStore());
-        fixture.Begin("Broken");
+        fixture.Begin(league);
         Require(fixture.cache->GetPriceCount() == 0, "corrupt JSON supplied a price");
         fixture.provider->Respond(FreshPrices());
         fixture.Wait();
         JsonPriceStore store;
-        const auto recovered = store.Load("Broken");
+        const auto recovered = store.Load(league);
         Require(recovered && recovered->items.at("Runic Alloy").ex == 30.0, "corrupt dump was not replaced after recovery");
     }
 }
@@ -522,6 +603,8 @@ int main()
         { "switch during save", TestSwitchDuringSave },
         { "cancellation", TestCancellation },
         { "late store read", TestLateStoreRead },
+        { "immutable price snapshots", TestPriceSnapshots },
+        { "concurrent price lookup", TestConcurrentPriceLookup },
         { "corrupt JSON", TestCorruptJson },
     };
     for (const auto& [name, run] : cases)

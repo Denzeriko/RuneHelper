@@ -895,6 +895,7 @@ void DrawDebugTab(UIManager& ui)
 
     DrawStatusSection(ui);
 
+    ImGui::BeginDisabled(state.report == ReportState::Collecting);
     if (ImGui::Button("Save OCR Debug"))
         ui.EnqueueCommand(UICommand::SaveOcrDebug);
 
@@ -902,7 +903,6 @@ void DrawDebugTab(UIManager& ui)
         UiTooltip("Reads the region once and writes its crops and recognition logs into the ocr_debug/latest folder.");
 
     ImGui::SameLine();
-    ImGui::BeginDisabled(state.report == ReportState::Collecting);
 
     if (ImGui::Button("Create Bug Report"))
         ui.EnqueueCommand(UICommand::CreateReport);
@@ -910,8 +910,10 @@ void DrawDebugTab(UIManager& ui)
     ImGui::EndDisabled();
 
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        UiTooltip("Reads the region once, like Save OCR Debug, then packs the crops, the log, the settings and system details "
-                  "into a zip to attach to a GitHub issue. Keep the menu open in the game while you press it.");
+        UiTooltip(
+            "Keep the menu open in the game. The report includes logs, settings and system details. "
+            "Screenshots are included only if a fresh capture is saved."
+        );
 
     DrawReportStatus(state);
 

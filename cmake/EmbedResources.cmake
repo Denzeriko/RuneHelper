@@ -19,6 +19,15 @@ file(MAKE_DIRECTORY "${RUNEHELPER_EMBED_DIR}")
 set(RUNEHELPER_EMBED_EXTERNS "")
 set(RUNEHELPER_EMBED_ENTRIES "")
 
+set(RUNEHELPER_EMBED_TARGET ${CMAKE_CXX_COMPILER_LINKER_ARCHITECTURE_FLAGS})
+if(NOT RUNEHELPER_EMBED_TARGET)
+    file(GENERATE OUTPUT "${RUNEHELPER_EMBED_DIR}/Target.cpp" CONTENT "\n")
+    add_library(runehelper_embed_target OBJECT "${RUNEHELPER_EMBED_DIR}/Target.cpp")
+    target_compile_options(runehelper_embed_target PRIVATE -fno-lto)
+    set(RUNEHELPER_EMBED_TARGET "$<TARGET_OBJECTS:runehelper_embed_target>")
+    set(RUNEHELPER_EMBED_DEPENDENCY runehelper_embed_target)
+endif()
+
 foreach(resource ${RUNEHELPER_EMBEDDED_FILES})
     get_filename_component(resource_name "${resource}" NAME)
     get_filename_component(resource_dir "${resource}" DIRECTORY)
@@ -28,9 +37,9 @@ foreach(resource ${RUNEHELPER_EMBEDDED_FILES})
 
     add_custom_command(
         OUTPUT "${resource_object}"
-        COMMAND "${CMAKE_LINKER}" -r -b binary -o "${resource_object}" "${resource_name}"
+        COMMAND "${CMAKE_LINKER}" -r ${RUNEHELPER_EMBED_TARGET} -b binary -o "${resource_object}" "${resource_name}"
         WORKING_DIRECTORY "${resource_dir}"
-        DEPENDS "${resource}"
+        DEPENDS "${resource}" ${RUNEHELPER_EMBED_DEPENDENCY}
         VERBATIM
     )
 

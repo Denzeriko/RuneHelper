@@ -312,7 +312,7 @@ cv::Mat ToGray(const XImage& image, const cv::Size& size)
     return result;
 }
 
-cv::Mat CaptureRootRegion(Display* display, SharedImage& shared, const cv::Rect& region)
+cv::Mat CaptureRootRegion(Display* display, SharedImage& shared, cv::Rect& region)
 {
     Window root = DefaultRootWindow(display);
 
@@ -394,12 +394,12 @@ cv::Mat CaptureRootRegion(Display* display, SharedImage& shared, const cv::Rect&
     }
 
     gReportedXCaptureError = false;
-
+    region = clipped;
     return result;
 }
 }
 
-cv::Mat CaptureRegion(const cv::Rect& region, const std::stop_token& stop)
+cv::Mat CaptureRegion(cv::Rect& region, const std::stop_token& stop)
 {
     if (stop.stop_requested())
         return {};

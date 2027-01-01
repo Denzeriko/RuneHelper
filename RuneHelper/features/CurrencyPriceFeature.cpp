@@ -8,7 +8,6 @@
 
 #include <imgui.h>
 
-#include "core/ConfigManager.h"
 #include "items/ItemText.h"
 #include "ocr/LootParser.h"
 #include "price/ResolvedPrice.h"
@@ -76,16 +75,8 @@ int StackQuantity(const ItemText& item)
 
 }
 
-bool CurrencyPriceFeature::Init(ConfigManager& configManager)
+void CurrencyPriceFeature::Tick(const AppConfig& config)
 {
-    configManager_ = &configManager;
-    return true;
-}
-
-void CurrencyPriceFeature::Tick()
-{
-    const AppConfig config = configManager_->Snapshot();
-
     if (!config.currencyClipboardPriceEnabled)
     {
         itemName_.clear();
@@ -93,10 +84,19 @@ void CurrencyPriceFeature::Tick()
         unitEx_.reset();
         divineToEx_ = 0.0;
         hasCursorAnchor_ = false;
+        lastDiagnostic_.reset();
         return;
     }
 
-    if (!hasCursorAnchor_ || itemName_.empty() || std::chrono::steady_clock::now() >= visibleUntil_)
+    if (itemName_.empty() || std::chrono::steady_clock::now() >= visibleUntil_)
+        return;
+
+    if (lastDiagnostic_ &&
+        (priceVersion_ != prices_.Version() || translationLanguage_ != config.gameLanguage ||
+         lastDiagnostic_->league != config.priceLeague || (lastDiagnostic_->status.downloading && !prices_.Status().downloading)))
+        RefreshPrice(*lastDiagnostic_, config);
+
+    if (!hasCursorAnchor_)
         return;
 
     if (const auto cursor = QueryCursorPosition())
@@ -116,17 +116,17 @@ void CurrencyPriceFeature::Tick()
     }
 }
 
-ResolvedPrice CurrencyPriceFeature::ResolveCopiedName(const std::string& name)
+ResolvedPrice CurrencyPriceFeature::ResolveCopiedName(const PriceSnapshot& prices, const std::string& name) const
 {
     if (const auto translated = translations_.FindBest(name, 100))
     {
-        ResolvedPrice price = prices_.Resolve(translated->name, 1);
+        ResolvedPrice price = prices.Resolve(translated->name, 1);
 
         if (price.unitEx && price.confidence >= kTrustedMatchConfidence)
             return price;
     }
 
-    return prices_.Resolve(name, 1);
+    return prices.Resolve(name, 1);
 }
 
 void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfig& config)
@@ -142,14 +142,6 @@ void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfi
     hasCursorAnchor_ = false;
 
     ItemPriceDiagnostic diagnostic;
-    diagnostic.league = config.priceLeague;
-    const PriceStatus status = prices_.Status();
-    diagnostic.priceCount = status.priceCount;
-    diagnostic.priceDataDownloading = status.downloading;
-    diagnostic.priceRefreshFailed = status.refreshFailed;
-    const std::size_t lineEnd = copied.text.find_first_of("\r\n");
-    diagnostic.clipboardHeader = copied.text.substr(0, std::min<std::size_t>(lineEnd, 160));
-
     const auto& item = copied.item;
 
     if (!item)
@@ -166,81 +158,10 @@ void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfi
     diagnostic.base = item->base;
     diagnostic.quantity = StackQuantity(*item);
 
-    if (translationLanguage_ != config.gameLanguage)
-    {
-        translationLanguage_ = config.gameLanguage;
-        translations_ = {};
-
-        if (translationLanguage_ != "en")
-        {
-            const auto& recipes = SharedRecipeDatabase();
-
-            if (recipes.Loaded())
-                translations_ = recipes.Translations(translationLanguage_);
-        }
-    }
-
-    ResolvedPrice price = ResolveCopiedName(item->name);
-    bool trustedMatch = price.unitEx && price.confidence >= kTrustedMatchConfidence;
-    bool matchedByBase = false;
-    ResolvedPrice basePrice;
-
-    if (!trustedMatch && !item->base.empty())
-    {
-        basePrice = ResolveCopiedName(item->base);
-
-        if (basePrice.unitEx && basePrice.confidence >= kTrustedMatchConfidence)
-        {
-            price = basePrice;
-            trustedMatch = true;
-            matchedByBase = true;
-        }
-    }
-
     itemName_ = item->name;
     itemBase_ = item->base;
     quantity_ = diagnostic.quantity;
-    divineToEx_ = prices_.DivineRate();
-
-    diagnostic.confidence = price.confidence;
-    diagnostic.matchedName = price.name;
-
-    if (trustedMatch)
-    {
-        unitEx_ = price.unitEx;
-        diagnostic.unitEx = price.unitEx;
-        diagnostic.priceSource = matchedByBase ? "Base type" : price.name == item->name ? "Exact item name" : "Name match";
-    }
-    else
-    {
-        diagnostic.reason = "No trusted market match was found.";
-
-        if (status.priceCount == 0)
-        {
-            if (status.downloading)
-                diagnostic.reason = "Price data is still loading for this league.";
-            else if (status.refreshFailed)
-                diagnostic.reason = "Price data could not be loaded for this league.";
-            else
-                diagnostic.reason = "No market price data is loaded for this league.";
-        }
-        else if (price.confidence > 0 || basePrice.confidence > 0)
-        {
-            if (basePrice.confidence > price.confidence)
-            {
-                diagnostic.confidence = basePrice.confidence;
-                diagnostic.matchedName = basePrice.name;
-            }
-
-            diagnostic.reason = "The best name match is below the trusted confidence threshold.";
-        }
-        else
-            diagnostic.reason = "No exact or fuzzy match was found in the current price data.";
-
-        if (status.refreshFailed && status.priceCount > 0)
-            diagnostic.reason += " The latest price refresh failed; cached data is shown.";
-    }
-
+    RefreshPrice(diagnostic, config);
     lastDiagnostic_ = std::move(diagnostic);
 
     if (const auto cursor = QueryCursorPosition())
@@ -275,6 +196,91 @@ void CurrencyPriceFeature::OnCopiedItem(const CopiedItem& copied, const AppConfi
     visibleUntil_ = std::chrono::steady_clock::now() + kVisibleDuration;
 }
 
+void CurrencyPriceFeature::RefreshPrice(ItemPriceDiagnostic& diagnostic, const AppConfig& config)
+{
+    ++panelRevision_;
+    const auto prices = prices_.Snapshot(&diagnostic.status);
+    priceVersion_ = prices->version;
+    unitEx_.reset();
+    diagnostic.unitEx.reset();
+    diagnostic.priceSource.clear();
+    diagnostic.reason.clear();
+    diagnostic.league = config.priceLeague;
+    const PriceStatus& status = diagnostic.status;
+
+    if (translationLanguage_ != config.gameLanguage)
+    {
+        translationLanguage_ = config.gameLanguage;
+        translations_ = {};
+
+        if (translationLanguage_ != "en")
+        {
+            const auto& recipes = SharedRecipeDatabase();
+
+            if (recipes.Loaded())
+                translations_ = recipes.Translations(translationLanguage_);
+        }
+    }
+
+    ResolvedPrice price = ResolveCopiedName(*prices, itemName_);
+    bool trustedMatch = price.unitEx && price.confidence >= kTrustedMatchConfidence;
+    bool matchedByBase = false;
+    ResolvedPrice basePrice;
+
+    if (!trustedMatch && !itemBase_.empty())
+    {
+        basePrice = ResolveCopiedName(*prices, itemBase_);
+
+        if (basePrice.unitEx && basePrice.confidence >= kTrustedMatchConfidence)
+        {
+            price = basePrice;
+            trustedMatch = true;
+            matchedByBase = true;
+        }
+    }
+
+    divineToEx_ = prices->dump.divineToEx;
+
+    diagnostic.confidence = price.confidence;
+    diagnostic.matchedName = price.name;
+
+    if (trustedMatch)
+    {
+        unitEx_ = price.unitEx;
+        diagnostic.unitEx = price.unitEx;
+        diagnostic.priceSource = matchedByBase ? "Base type" : price.name == itemName_ ? "Exact item name" : "Name match";
+    }
+    else
+    {
+        diagnostic.reason = "No trusted market match was found.";
+
+        if (status.priceCount == 0)
+        {
+            if (status.downloading)
+                diagnostic.reason = "Price data is still loading for this league.";
+            else if (status.refreshFailed)
+                diagnostic.reason = "Price data could not be loaded for this league.";
+            else
+                diagnostic.reason = "No market price data is loaded for this league.";
+        }
+        else if (price.confidence > 0 || basePrice.confidence > 0)
+        {
+            if (basePrice.confidence > price.confidence)
+            {
+                diagnostic.confidence = basePrice.confidence;
+                diagnostic.matchedName = basePrice.name;
+            }
+
+            diagnostic.reason = "The best name match is below the trusted confidence threshold.";
+        }
+        else
+            diagnostic.reason = "No exact or fuzzy match was found in the current price data.";
+
+        if (status.refreshFailed && status.priceCount > 0)
+            diagnostic.reason += " The latest price refresh failed; cached data is shown.";
+    }
+}
+
 void CurrencyPriceFeature::DrawDebug(UIManager& manager)
 {
     const AppConfig& config = manager.ConfigDraft();
@@ -293,22 +299,20 @@ void CurrencyPriceFeature::DrawDebug(UIManager& manager)
 
     const ItemPriceDiagnostic& diagnostic = *lastDiagnostic_;
 
-    ImGui::Text("League: %s", diagnostic.league.c_str());
-    ImGui::Text("Price entries loaded: %zu", diagnostic.priceCount);
+    const auto status = diagnostic.parsed ? diagnostic.status : prices_.Status();
+    ImGui::Text("League: %s", (diagnostic.parsed ? diagnostic.league : config.priceLeague).c_str());
+    ImGui::Text("Price entries loaded: %zu", status.priceCount);
 
-    if (diagnostic.priceDataDownloading)
+    if (status.downloading)
         ImGui::TextDisabled("Price data is downloading.");
 
-    if (diagnostic.priceRefreshFailed)
+    if (status.refreshFailed)
         ImGui::TextColored(kDiagnosticWarning, "The latest price refresh failed.");
 
     if (!diagnostic.parsed)
     {
         ImGui::TextColored(kDiagnosticError, "%s", diagnostic.reason.c_str());
         ImGui::TextWrapped("The parser expects an item class, rarity, item name and the copied-item section separators.");
-
-        if (!diagnostic.clipboardHeader.empty())
-            ImGui::TextWrapped("Clipboard header: %s", diagnostic.clipboardHeader.c_str());
 
         return;
     }
@@ -338,22 +342,27 @@ void CurrencyPriceFeature::DrawDebug(UIManager& manager)
     }
 }
 
-void CurrencyPriceFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& config) const
+std::optional<OverlayPanelKey> CurrencyPriceFeature::PanelKey(const AppConfig& config, std::chrono::steady_clock::time_point now) const
 {
-    if (!config.currencyClipboardPriceEnabled || itemName_.empty() || std::chrono::steady_clock::now() >= visibleUntil_)
-        return;
+    if (!config.currencyClipboardPriceEnabled || itemName_.empty() || now >= visibleUntil_)
+        return std::nullopt;
 
     if (config.pauseWhenGameInactive && QueryGameFocus() == GameFocus::Inactive)
-        return;
+        return std::nullopt;
 
+    return OverlayPanelKey{ panelRevision_, config.currencyPriceFontSize, config.pricePanelBackground, config.pricePanelOutline };
+}
+
+OverlayPanel CurrencyPriceFeature::BuildPanel(const OverlayPanelKey& key, const std::vector<OverlayPanel>& panels) const
+{
     OverlayPanel panel;
     panel.x = x_;
     panel.y = y_;
-    panel.width = PanelWidth(config.currencyPriceFontSize);
+    panel.width = PanelWidth(key.fontSize);
     panel.height = 1;
-    panel.fontSize = config.currencyPriceFontSize;
-    panel.background = config.pricePanelBackground;
-    panel.outline = config.pricePanelOutline;
+    panel.fontSize = key.fontSize;
+    panel.background = key.background;
+    panel.outline = key.outline;
 
     if (hasCursorAnchor_ && screenWidth_ > 0)
         panel.width = std::min(panel.width, std::max(1, screenWidth_ - 2 * kOverlayPanelMargin));
@@ -401,7 +410,7 @@ void CurrencyPriceFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& c
         panel.x = position.x;
         panel.y = position.y;
 
-        for (const OverlayPanel& existing : frame.panels)
+        for (const OverlayPanel& existing : panels)
         {
             if (!OverlayPanelsOverlap(panel, existing))
                 continue;
@@ -432,5 +441,5 @@ void CurrencyPriceFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& c
         }
     }
 
-    frame.panels.push_back(std::move(panel));
+    return panel;
 }

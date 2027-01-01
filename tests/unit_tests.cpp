@@ -25,6 +25,8 @@
 #include "ocr/LootRows.h"
 #include "ocr/NameMatcher.h"
 #include "ocr/OcrFrameDiffer.h"
+#include "platform/CaptureGeometry.h"
+#include "platform/linux/wayland/PortalScreenCast.h"
 #include "ocr/TextStart.h"
 #include "platform/PlatformPaths.h"
 #include "price/PoeNinjaPriceProvider.h"
@@ -85,6 +87,8 @@ void TestConfigLeagues()
 
     CheckEqual(league("Conquerors of Wraeclast"), "Conquerors of Wraeclast", "the current league survives");
     CheckEqual(league("Forbidden Rites"), "Forbidden Rites", "a configured previous league survives");
+    CheckEqual(league(std::string(63, 'a') + "Б"), std::string(63, 'a'), "a partial UTF-8 character is dropped");
+    CheckEqual(league(std::string(62, 'a') + "Бx"), std::string(62, 'a') + "Б", "a complete UTF-8 character fits");
     CheckEqual(league("Standard"), "Standard", "Standard survives");
     CheckEqual(league("Hardcore Runes of Aldur"), "HC Runes of Aldur", "the old name still migrates");
     CheckEqual(league("Rise of the Abyssal"), "Rise of the Abyssal", "an unknown league survives");
@@ -313,11 +317,13 @@ void TestLocalizedNames()
     CheckEqual(NormalizeName("카오스 오브"), "카오스 오브", "Hangul is kept");
     CheckEqual(NormalizeName("混沌石（Ｌｖ２０）"), "混沌石lv20", "full width letters fold and brackets drop");
 
-    const NameMatcher translations = NameMatcher::Build(std::vector<NameAlias>{
-        { "Chaos Orb", "Сфера хаоса" },
-        { "Chaos Orb", "카오스 오브" },
-        { "Mirror of Kalandra", "Зеркало Каландры" },
-    });
+    const NameMatcher translations = NameMatcher::Build(
+        std::vector<NameAlias>{
+            { "Chaos Orb", "Сфера хаоса" },
+            { "Chaos Orb", "카오스 오브" },
+            { "Mirror of Kalandra", "Зеркало Каландры" },
+        }
+    );
 
     const auto russian = translations.FindBest("Сфера хаоса");
     Check(russian && russian->name == "Chaos Orb", "a Russian name resolves to the English one");
@@ -419,6 +425,26 @@ void TestLocalizedNames()
     Check(database.Translations("xx").Empty(), "an unknown language has no translations");
 }
 
+void TestCaptureGeometry()
+{
+    const cv::Rect left(-1920, -200, 1920, 1080);
+    const cv::Rect right(0, 0, 2560, 1440);
+    const cv::Rect spanning(-100, -50, 600, 400);
+    Check(OutputCoversRegion(left, { -500, -200, 500, 1080 }), "negative monitor coordinates and exact edges");
+    Check(!OutputCoversRegion(left, spanning) && !OutputCoversRegion(right, spanning), "spanning capture needs fallback");
+    Check(CapturedRegion(spanning, right.tl(), right.size()) == cv::Rect(0, 0, 500, 350), "left and top clips adjust origin");
+    Check(CapturedRegion(spanning, left.tl(), left.size()) == cv::Rect(-100, -50, 100, 400), "negative clipped origin");
+    Check(CapturedRegion({ 0, 0, 200, 300 }, left.tl(), left.size()).empty(), "non-overlapping output");
+    PortalFrame frame;
+    frame.receivedAtMs = 2000;
+    Check(!frame.Expired(11999, true) && frame.Expired(12000, true), "stalled fixed-rate stream needs reactivation");
+    frame.variableRate = true;
+    Check(!frame.Expired(62000, true) && !frame.Expired(3602000, true), "idle variable-rate desktop lost the last frame");
+    Check(frame.Expired(12000, false), "a paused stream cannot keep an old frame alive");
+    frame.receivedAtMs = 0;
+    Check(!frame.Expired(12000, false), "an empty frame cannot trigger repeated restarts");
+}
+
 void TestFrameSimilarity()
 {
     Section("SimilarImages");
@@ -447,6 +473,11 @@ void TestFrameSimilarity()
     const cv::Mat closed(base.size(), CV_8UC1, cv::Scalar(0));
     differ.StoreOcrFrame(base);
     differ.StoreFrame(base);
+    cv::Mat digit = base.clone();
+    digit(cv::Rect(25, 14, 3, 4)).setTo(0);
+    Check(SimilarImages(base, digit), "digit change is below the full frame threshold");
+    Check(differ.ChangedSinceOcr(digit, loot), "a different quantity triggers OCR");
+    Check(!differ.ChangedSinceOcr(nudged, loot), "small brightness shifts are ignored");
     Check(!differ.OcrTextDisappeared(closed, loot), "one changed frame does not invalidate the text");
     differ.StoreFrame(closed);
     Check(differ.OcrTextDisappeared(closed, loot), "two frames without the old text invalidate it");
@@ -712,7 +743,7 @@ void TestPriceCacheMalformedDump()
     const std::filesystem::path dump = GetUserDataDir() / "prices_dump_Malformed_League.json";
     WriteText(
         dump,
-        R"({"items": {"Runic Alloy": 1.5, "Broken": "x", "Null": null}, "divine_to_ex": "bad", "dump_updated_at": "bad"})"
+        R"({"league": "Malformed League", "items": {"Runic Alloy": 1.5, "Broken": "x", "Null": null}, "divine_to_ex": "bad", "dump_updated_at": "bad"})"
     );
 
     PriceCache cache;
@@ -749,6 +780,25 @@ void TestPoeNinjaParsing()
     CheckEqual(static_cast<int>(good.items.size()), 1, "a null primaryValue is skipped");
     Check(good.items.count("Runic Alloy") == 1 && good.items.at("Runic Alloy").ex == 200.0, "the price is converted to exalted");
 
+    for (const char* broken : { R"({"id":"wrong","primaryValue":1})",
+                                R"({"primaryValue":1})",
+                                R"({"id":"b"})",
+                                R"({"id":"b","primaryValue":"broken"})",
+                                R"({"id":"b","primaryValue":-1})",
+                                "null" })
+    {
+        const auto mixed = nlohmann::json::parse(
+            R"({"core":{"rates":{"exalted":400}},"items":[{"id":"a","name":"Alloy"},{"id":"b","name":"Shard"}],)"
+            R"("lines":[{"id":"a","primaryValue":0.5},)" +
+            std::string(broken) + "]}"
+        );
+        const PriceTable table = PoeNinjaPriceProvider::ParseCategoryDump(mixed);
+        Check(
+            !table.complete && table.items.size() == 1 && table.items.at("Alloy").ex == 200.0,
+            "a malformed row marks the category partial without discarding valid prices"
+        );
+    }
+
     const PriceTable hardcore = parse(
         R"({"core": {"primary": "exalted", "rates": {"divine": 0.02}}, "items": [{"id": "a", "name": "Runic Alloy"}],)"
         R"( "lines": [{"id": "a", "primaryValue": 2.5}]})"
@@ -767,7 +817,9 @@ void TestPoeNinjaParsing()
         { R"([1, 2, 3])", false },
         { R"({"core": {"rates": []}, "items": [], "lines": []})", false },
         { R"({"core": {"rates": {"exalted": "400"}}, "items": [], "lines": []})", false },
-        { R"({"core": {"rates": {"exalted": 400}}, "items": [1, "x", null], "lines": [7, {"id": 5}]})", true },
+        { R"({"core": {"rates": {"exalted": 400}}, "items": [1, "x", null], "lines": [7, {"id": 5}]})", false },
+        { R"({"core":{"rates":{"exalted":400}},"items":[{"id":"a","name":"Orb"}],"lines":[{"id":"b","primaryValue":1}]})", false },
+        { R"({"core":{"rates":{"exalted":400}},"items":[],"lines":[]})", true },
     };
 
     for (const Case& c : cases)
@@ -870,6 +922,33 @@ void TestZipWriter()
     );
 }
 
+void TestStorageRecovery()
+{
+    const auto config = GetUserDataDir() / "config.json";
+    std::filesystem::remove(config);
+    std::filesystem::create_directory(config);
+    ConfigManager manager;
+    manager.Update([](AppConfig& value) { value.regionW = 213; });
+    manager.Flush();
+    std::filesystem::remove(config);
+    manager.Flush();
+    ConfigManager loaded;
+    Check(loaded.Load() && loaded.Snapshot().regionW == 213, "a failed write can be retried without editing the settings");
+
+    JsonPriceStore store;
+    PriceDump dump;
+    dump.items["Orb"].ex = 123;
+    Check(store.Save("Test A", dump), "save first league");
+    Check(!store.Load("Test-A"), "punctuation does not alias a league");
+    dump.items["Orb"].ex = 456;
+    Check(store.Save("Test-A", dump), "save second league");
+    auto first = store.Load("Test A");
+    Check(first && first->items.at("Orb").ex == 123, "another league did not overwrite the first dump");
+    WriteText(GetUserDataDir() / "prices_dump_Old_League.json", R"({"league":"Old League","items":{"Orb":2}})");
+    Check(store.Load("Old League").has_value(), "matching legacy dump loads");
+    Check(!store.Load("Old-League"), "legacy dump for another league rejected");
+}
+
 void TestBugReport()
 {
     Section("Bug report");
@@ -889,7 +968,7 @@ void TestBugReport()
     oldLog += "last line of the old log\n";
     WriteText(dataDir / "runehelper.old.log", oldLog);
 
-    const std::optional<std::filesystem::path> report = WriteBugReport("RuneHelper unit test system info\n");
+    const std::optional<std::filesystem::path> report = WriteBugReport("RuneHelper unit test system info\n", true);
     Check(report.has_value(), "a report is written");
 
     if (!report)
@@ -906,6 +985,8 @@ void TestBugReport()
     Check(zip.find("RuneHelper unit test system info") != std::string::npos, "the system info is packed");
     Check(zip.find("last line of the old log") != std::string::npos, "a long log keeps its end");
     Check(zip.find("first line of the old log") == std::string::npos, "a long log loses its beginning");
+    const auto stale = WriteBugReport("no fresh capture", false);
+    Check(stale && ReadText(*stale).find("ocr_debug/") == std::string::npos, "old screenshots excluded from a failed capture");
     Check(zip.size() < 1150 * 1024, "a long log is cut to its last megabyte");
 }
 
@@ -942,7 +1023,8 @@ void TestReleaseParsing()
     const std::string downloads = "https://github.com/Denzeriko/RuneHelper/releases/download/1.9.0/";
     const std::string windowsAsset = "RuneHelper-windows-x86_64.exe";
 
-    auto asset = [&downloads](const std::string& name, std::int64_t size, const std::string& digest) {
+    auto asset = [&downloads](const std::string& name, std::int64_t size, const std::string& digest)
+    {
         return nlohmann::json{ { "name", name },
                                { "size", size },
                                { "browser_download_url", downloads + name },
@@ -953,8 +1035,10 @@ void TestReleaseParsing()
         { "tag_name", "1.9.0" },
         { "html_url", "https://github.com/Denzeriko/RuneHelper/releases/tag/1.9.0" },
         { "assets",
-          nlohmann::json::array({ asset("RuneHelper-linux-x86_64-x11", 100, "sha256:" + std::string(64, 'b')),
-                                  asset(windowsAsset, 12175872, "sha256:" + std::string(64, 'A')) }) },
+          nlohmann::json::array(
+              { asset("RuneHelper-linux-x86_64-x11", 100, "sha256:" + std::string(64, 'b')),
+                asset(windowsAsset, 12175872, "sha256:" + std::string(64, 'A')) }
+          ) },
     };
 
     const ReleaseInfo windows = ParseRelease(release, windowsAsset);
@@ -1067,6 +1151,7 @@ int main()
     TestOverlayIcons();
     TestNameMatching();
     TestLocalizedNames();
+    TestCaptureGeometry();
     TestFrameSimilarity();
     TestRecipeDatabase();
     TestPriceCacheDump();
@@ -1080,6 +1165,7 @@ int main()
     TestLoggerRepeats();
     TestPriceColors();
     TestZipWriter();
+    TestStorageRecovery();
     TestBugReport();
     TestSha256();
     TestReleaseParsing();

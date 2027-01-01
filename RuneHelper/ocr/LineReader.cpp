@@ -299,18 +299,21 @@ void LineReader::Convolve(const Tensor& input, const Layer& layer, Tensor& outpu
                 continue;
             }
 
-            if (layer.kernelHeight == 1 && layer.kernelWidth == 3)
+            if (kernelArea == 3)
             {
+                const int step = layer.kernelWidth == 3 ? 1 : paddedWidth;
                 for (int y = 0; y < output.height; ++y)
                 {
-                    const float* row = plane + static_cast<std::size_t>(y) * paddedWidth;
+                    const float* first = plane + static_cast<std::size_t>(y) * paddedWidth;
+                    const float* middle = first + step;
+                    const float* last = middle + step;
                     float* target = out + static_cast<std::size_t>(y) * output.width;
                     for (int x = 0; x < output.width; ++x)
                     {
                         float value = target[x];
-                        value += kernel[0] * row[x];
-                        value += kernel[1] * row[x + 1];
-                        value += kernel[2] * row[x + 2];
+                        value += kernel[0] * first[x];
+                        value += kernel[1] * middle[x];
+                        value += kernel[2] * last[x];
                         target[x] = value;
                     }
                 }
@@ -358,6 +361,24 @@ void LineReader::Pool(const Tensor& input, int poolHeight, int poolWidth, Tensor
         {
             const float* top = in + static_cast<std::size_t>(y) * poolHeight * input.width;
             float* target = out + static_cast<std::size_t>(y) * output.width;
+
+            if (poolHeight == 2 && poolWidth == 2)
+            {
+                const float* bottom = top + input.width;
+                for (int x = 0; x < output.width; ++x)
+                {
+                    const int i = 2 * x;
+                    target[x] = std::max(std::max(top[i], top[i + 1]), std::max(bottom[i], bottom[i + 1]));
+                }
+                continue;
+            }
+
+            if (poolHeight == 2 && poolWidth == 1)
+            {
+                for (int x = 0; x < output.width; ++x)
+                    target[x] = std::max(top[x], top[input.width + x]);
+                continue;
+            }
 
             for (int x = 0; x < output.width; ++x)
             {

@@ -16,7 +16,7 @@ body:
     attributes:
       label: RuneHelper version
       description: Shown on the RuneHelper tab, next to Version.
-      placeholder: 2.2.0 (abc12)
+      placeholder: 2.3.0 (abc12)
     validations:
       required: true
   - type: dropdown

@@ -2,9 +2,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <chrono>
 #include <cstddef>
 #include <condition_variable>
-#include <deque>
+#include <future>
 #include <mutex>
 #include <memory>
 #include <optional>
@@ -44,30 +45,32 @@ public:
     void Stop();
 
     void RequestSingleSnapshot();
-    void RequestDebugDump();
+    std::future<bool> RequestDebugDump(
+        std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)()
+    );
 
     OcrStatus Status() const;
-    unsigned DebugDumpsWritten() const;
     bool ConsumeDebugData(DebugData& data);
 
     bool ConsumeOverlayFrame(OverlayFrame& frame);
 
 private:
-    enum class Command
+    struct DumpRequest
     {
-        SingleSnapshot,
-        DebugDump
+        std::chrono::steady_clock::time_point deadline;
+        std::promise<bool> result;
     };
 
     bool InitOcr();
     void WorkerLoop(const std::stop_token& stop);
-    void Enqueue(Command command);
+    void FinishDump(bool saved);
+    void CaptureFailed();
     bool DrainCommands();
     void WaitForWork(int milliseconds);
 
     void ResetFrameState();
     bool PauseForGame(const AppConfig& config, bool snapshot);
-    void ProcessFrame(const cv::Rect& region, const AppConfig& config, const std::stop_token& stop);
+    void ProcessFrame(cv::Rect region, const AppConfig& config, const std::stop_token& stop);
     bool NeedsOcr(const cv::Mat& gray);
 
     void ResetState(OcrState state);
@@ -94,10 +97,10 @@ private:
     std::pair<std::uint64_t, std::uint64_t> builtRevision_{};
     bool builtOverlayEmpty_ = true;
     std::chrono::steady_clock::time_point lastOcrAt_{};
+    std::chrono::steady_clock::time_point nextRowRefresh_{};
     std::chrono::steady_clock::time_point singleSnapshotUntil_;
     int emptyOverlayFrames_ = 0;
     int captureFailures_ = 0;
-    std::atomic<unsigned> debugDumpsWritten_ = 0;
 
     std::atomic<OcrState> state_ = OcrState::Initializing;
     std::atomic<bool> running_ = false;
@@ -105,8 +108,9 @@ private:
     std::atomic<bool> waitingForGame_ = false;
     std::mutex commandMutex_;
     std::condition_variable commandCondition_;
-    std::deque<Command> commands_;
-    bool debugDumpRequested_ = false;
+    bool snapshotRequested_ = false;
+    std::optional<DumpRequest> queuedDump_;
+    std::optional<DumpRequest> activeDump_;
     bool forceOcr_ = false;
     std::atomic<bool> overlayDirty_ = false;
     std::atomic<bool> debugDirty_ = false;

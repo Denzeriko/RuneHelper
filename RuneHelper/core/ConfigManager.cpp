@@ -7,6 +7,7 @@
 
 #include "nlohmann/json.hpp"
 #include "common/AtomicFile.h"
+#include "common/ExceptionLogging.h"
 #include "common/JsonRead.h"
 #include "common/Logger.h"
 #include "common/Text.h"
@@ -58,7 +59,12 @@ std::string SanitizePriceLeague(std::string_view league)
     std::string cleaned(Trim(printable));
 
     if (cleaned.size() > kMaxPriceLeagueLength)
-        cleaned.resize(kMaxPriceLeagueLength);
+    {
+        std::size_t end = kMaxPriceLeagueLength;
+        while (end > 0 && (static_cast<unsigned char>(cleaned[end]) & 0xc0) == 0x80)
+            --end;
+        cleaned.resize(end);
+    }
 
     return cleaned;
 }
@@ -105,7 +111,7 @@ void ConfigManager::Update(const std::function<void(AppConfig&)>& change)
 void ConfigManager::MarkChanged()
 {
     changed_ = true;
-    changedAt_ = std::chrono::steady_clock::now();
+    saveAt_ = std::chrono::steady_clock::now() + kSaveDelay;
 }
 
 void ConfigManager::SaveIfSettled()
@@ -113,7 +119,7 @@ void ConfigManager::SaveIfSettled()
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
-        if (!changed_ || std::chrono::steady_clock::now() - changedAt_ < kSaveDelay)
+        if (!changed_ || std::chrono::steady_clock::now() < saveAt_)
             return;
     }
 
@@ -131,8 +137,18 @@ void ConfigManager::Flush()
         changed_ = false;
     }
 
-    if (!Save())
-        LOG_ERROR("config.json could not be saved");
+    bool saved = false;
+    RunLoggingExceptions("ConfigManager::Flush", [&] { saved = Save(); });
+    if (!saved)
+    {
+        LOG_ERROR("config.json could not be saved, will retry");
+        std::lock_guard lock(mutex_);
+        if (!changed_)
+        {
+            changed_ = true;
+            saveAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        }
+    }
 }
 
 void ConfigManager::Normalize(AppConfig& config)

@@ -8,6 +8,7 @@
 void FeatureRegistry::Add(std::unique_ptr<Feature> feature)
 {
     features_.push_back(std::move(feature));
+    panelKeys_.emplace_back();
 }
 
 bool FeatureRegistry::InitAll(ConfigManager& configManager)
@@ -60,4 +61,30 @@ std::uint64_t FeatureRegistry::FrameRevision() const
 bool FeatureRegistry::NeedsFrame() const
 {
     return std::any_of(features_.begin(), features_.end(), [](const auto& feature) { return feature->NeedsFrame(); });
+}
+
+bool FeatureRegistry::UpdatePanels(const AppConfig& config, std::chrono::steady_clock::time_point now)
+{
+    bool changed = false;
+    for (std::size_t i = 0; i < features_.size(); ++i)
+    {
+        const auto key = features_[i]->PanelKey(config, now);
+        if (panelKeys_[i] != key)
+        {
+            panelKeys_[i] = key;
+            changed = true;
+        }
+    }
+
+    if (!changed)
+        return false;
+
+    panels_.clear();
+    for (std::size_t i = 0; i < features_.size(); ++i)
+    {
+        if (panelKeys_[i])
+            panels_.push_back(features_[i]->BuildPanel(*panelKeys_[i], panels_));
+    }
+
+    return true;
 }

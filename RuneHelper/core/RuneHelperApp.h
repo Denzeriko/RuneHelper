@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <optional>
 #include <string>
 #include <vector>
@@ -34,8 +35,8 @@ private:
     void StartBugReport();
     void FinishBugReport();
     std::string DescribeRun(bool freshDump);
-    void UpdateOverlay();
-    void UpdateClipboard();
+    void UpdateOverlay(const AppConfig& config);
+    void UpdateClipboard(const AppConfig& config);
     void UpdateRegionPreview(const AppConfig& config);
 
     ConfigManager configManager_;
@@ -52,7 +53,6 @@ private:
 
     std::optional<std::filesystem::path> restartTarget_;
 
-    bool reportPending_ = false;
-    unsigned reportDumps_ = 0;
-    std::chrono::steady_clock::time_point reportStarted_;
+    std::future<bool> reportDump_;
+    std::chrono::steady_clock::time_point reportDeadline_;
 };

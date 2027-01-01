@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -47,34 +48,73 @@ PriceCache::~PriceCache()
         refreshThread_.request_stop();
 }
 
-std::vector<std::string> PriceCache::GetAllItemNames() const
+PriceSnapshot::PriceSnapshot(PriceDump data) : dump(std::move(data))
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    std::vector<std::string> result;
-    result.reserve(prices_.size());
-
-    for (const auto& [name, info] : prices_)
-        result.push_back(name);
-
-    return result;
+    std::vector<NameAlias> aliases;
+    aliases.reserve(dump.items.size());
+    for (const auto& [name, info] : dump.items)
+        aliases.push_back({ name, name });
+    names = NameMatcher::Build(aliases);
 }
 
-std::optional<double> PriceCache::GetPrice(const std::string& itemName)
+std::optional<double> PriceSnapshot::GetPrice(const std::string& itemName) const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto it = prices_.find(itemName);
-
-    if (it == prices_.end())
+    const auto it = dump.items.find(itemName);
+    if (it == dump.items.end())
         return std::nullopt;
-
     return it->second.ex;
+}
+
+ResolvedPrice PriceSnapshot::Resolve(const std::string& rawName, int quantity) const
+{
+    {
+        std::lock_guard lock(namesMutex_);
+        if (const auto it = resolvedNames_.find(rawName); it != resolvedNames_.end())
+        {
+            auto resolved = it->second;
+            resolved.totalEx = resolved.unitEx.value_or(0.0) * quantity;
+            return resolved;
+        }
+    }
+
+    ResolvedPrice resolved;
+    resolved.name = rawName;
+    resolved.unitEx = GetPrice(rawName);
+    if (resolved.unitEx)
+        resolved.confidence = 100;
+    else if (auto guess = names.FindBest(rawName))
+    {
+        resolved.name = guess->name;
+        resolved.confidence = guess->confidence;
+        resolved.unitEx = GetPrice(guess->name);
+    }
+
+    {
+        std::lock_guard lock(namesMutex_);
+        if (resolvedNames_.size() >= 1024)
+            resolvedNames_.clear();
+        resolvedNames_.emplace(rawName, resolved);
+    }
+    resolved.totalEx = resolved.unitEx.value_or(0.0) * quantity;
+    return resolved;
+}
+
+std::shared_ptr<const PriceSnapshot> PriceCache::Snapshot(PriceStatus* status) const
+{
+    std::lock_guard lock(mutex_);
+    if (status)
+        *status = { refreshInProgress_.load(), snapshot_->dump.items.size(), snapshot_->dump.updatedAt, failureStreak_ > 0 };
+    return snapshot_;
+}
+
+std::optional<double> PriceCache::GetPrice(const std::string& itemName) const
+{
+    return Snapshot()->GetPrice(itemName);
 }
 
 double PriceCache::DivineRate() const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return divineToEx_;
+    return Snapshot()->dump.divineToEx;
 }
 
 void PriceCache::RefreshIfNeeded()
@@ -84,7 +124,7 @@ void PriceCache::RefreshIfNeeded()
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
-        if (!prices_.empty() && now - dumpUpdatedAt_ < refreshSeconds_)
+        if (failureStreak_ == 0 && !snapshot_->dump.items.empty() && now - snapshot_->dump.updatedAt < refreshSeconds_)
             return;
 
         if (now - lastFailureAt_ < BackoffSeconds(failureStreak_))
@@ -124,23 +164,24 @@ void PriceCache::SetRefreshMinutes(int minutes)
 void PriceCache::SetLeague(std::string league)
 {
     std::stop_source cancelled(std::nostopstate);
+    std::shared_ptr<const PriceSnapshot> previous;
     {
         std::lock_guard threadLock(refreshThreadMutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         if (league_ == league)
             return;
 
+        auto empty = std::make_shared<PriceSnapshot>();
+        empty->version = snapshot_->version + 1;
+        previous = std::exchange(snapshot_, std::move(empty));
         league_ = std::move(league);
         ++leagueVersion_;
-        prices_.clear();
-        divineToEx_ = 0.0;
-        dumpUpdatedAt_ = 0;
         lastFailureAt_ = 0;
         failureStreak_ = 0;
-        ++version_;
         if (refreshThread_.joinable())
             cancelled = refreshThread_.get_stop_source();
     }
+    previous.reset();
     cancelled.request_stop();
     LoadDump();
 }
@@ -152,20 +193,20 @@ bool PriceCache::IsRefreshInProgress() const
 
 size_t PriceCache::GetPriceCount() const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return prices_.size();
+    return Snapshot()->dump.items.size();
 }
 
 PriceStatus PriceCache::Status() const
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return { refreshInProgress_.load(), prices_.size(), dumpUpdatedAt_, failureStreak_ > 0 };
+    PriceStatus status;
+    Snapshot(&status);
+    return status;
 }
 
 std::uint64_t PriceCache::Version() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return version_;
+    return snapshot_->version;
 }
 
 void PriceCache::RefreshWorker(const std::stop_token& stop)
@@ -217,21 +258,32 @@ void PriceCache::RefreshWorker(const std::stop_token& stop)
     const bool partial = !fresh.complete;
     int64_t retryIn = 0;
     int attempt = 0;
-    PriceDump dump;
-
+    std::shared_ptr<const PriceSnapshot> published;
+    for (;;)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (leagueVersion_ != leagueVersion)
+        const auto previous = Snapshot();
+        PriceDump dump;
+        if (partial)
         {
-            LOG_INFO("PriceCache::RefreshWorker() -> stale league refresh ignored");
-            return;
+            dump = previous->dump;
+            for (const auto& [name, info] : fresh.items)
+                dump.items[name] = info;
         }
+        else
+        {
+            dump.items = std::move(fresh.items);
+            dump.updatedAt = NowUnix();
+        }
+        auto next = std::make_shared<PriceSnapshot>(std::move(dump));
+
+        std::lock_guard lock(mutex_);
+        if (leagueVersion_ != leagueVersion || stop.stop_requested())
+            return;
+        if (partial && snapshot_ != previous)
+            continue;
 
         if (partial)
         {
-            for (const auto& [name, info] : fresh.items)
-                prices_[name] = info;
-
             ++failureStreak_;
             lastFailureAt_ = NowUnix();
             attempt = failureStreak_;
@@ -239,20 +291,18 @@ void PriceCache::RefreshWorker(const std::stop_token& stop)
         }
         else
         {
-            prices_ = std::move(fresh.items);
-            dumpUpdatedAt_ = NowUnix();
             lastFailureAt_ = 0;
             failureStreak_ = 0;
         }
 
-        if (fresh.divineToEx > 0.0)
-            divineToEx_ = fresh.divineToEx;
-
-        ++version_;
-        dump = { prices_, divineToEx_, dumpUpdatedAt_ };
+        next->dump.divineToEx = fresh.divineToEx > 0.0 ? fresh.divineToEx : snapshot_->dump.divineToEx;
+        next->version = snapshot_->version + 1;
+        published = std::move(next);
+        snapshot_ = published;
+        break;
     }
 
-    if (!store_->Save(league, dump))
+    if (!store_->Save(league, published->dump))
         LOG_ERROR("PriceCache::RefreshWorker() -> failed to save prices");
 
     if (partial)
@@ -281,7 +331,7 @@ void PriceCache::LoadDump()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         league = league_;
-        version = version_;
+        version = snapshot_->version;
     }
 
     std::optional<PriceDump> dump;
@@ -290,15 +340,14 @@ void PriceCache::LoadDump()
     if (!dump)
         return;
 
+    auto loaded = std::make_shared<PriceSnapshot>(std::move(*dump));
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (version_ != version)
+        std::lock_guard lock(mutex_);
+        if (snapshot_->version != version)
             return;
 
-        prices_ = std::move(dump->items);
-        divineToEx_ = dump->divineToEx;
-        dumpUpdatedAt_ = dump->updatedAt;
-        ++version_;
+        loaded->version = version + 1;
+        snapshot_ = std::move(loaded);
     }
 
     LOG_INFO("Loaded dump prices -> " + std::to_string(GetPriceCount()));

@@ -366,6 +366,17 @@ int main(int argc, char** argv)
         rows.push_back(grays.back().empty() ? std::vector<cv::Rect>{} : FindLootRows(grays.back()));
     }
 
+    const auto firstRead = Serialize(ocr.RecognizeLoot(grays.front()));
+    if (firstRead.empty() || !ocr.Init(EmbeddedTextModel("ru")))
+        return 1;
+
+    ocr.RecognizeLoot(grays.front());
+    if (!ocr.Init(EmbeddedTextModel("en")) || Serialize(ocr.RecognizeLoot(grays.front())) != firstRead)
+    {
+        std::printf("ocr_row_cache: model reload changed the original recognition\n");
+        return 1;
+    }
+
     Totals captured;
     Totals dimmed;
 

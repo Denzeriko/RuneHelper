@@ -28,6 +28,7 @@ struct Row
 
 struct TruthRow
 {
+    bool checkText = false;
     int quantity = 1;
     std::string name;
 };
@@ -35,6 +36,8 @@ struct TruthRow
 struct Score
 {
     int truthRows = 0;
+    int textRows = 0;
+    int correctTextRows = 0;
     int ignorableRows = 0;
     int detectedRows = 0;
     int phantom = 0;
@@ -46,6 +49,8 @@ struct Score
     void Add(const Score& other)
     {
         truthRows += other.truthRows;
+        textRows += other.textRows;
+        correctTextRows += other.correctTextRows;
         ignorableRows += other.ignorableRows;
         detectedRows += other.detectedRows;
         phantom += other.phantom;
@@ -124,9 +129,15 @@ inline std::vector<TruthRow> LoadTruth(const std::filesystem::path& path)
         return rows;
 
     std::string line;
+    bool textOnly = false;
 
     while (std::getline(in, line))
     {
+        if (line == "text-only" || line == "text-only\r")
+        {
+            textOnly = true;
+            continue;
+        }
         const std::size_t qtyAt = line.find("qty=");
         const std::size_t nameAt = line.find("name=\"");
 
@@ -139,6 +150,7 @@ inline std::vector<TruthRow> LoadTruth(const std::filesystem::path& path)
             continue;
 
         TruthRow row;
+        row.checkText = textOnly && !line.starts_with("optional ");
         row.quantity = std::atoi(line.c_str() + qtyAt + 4);
         row.name = line.substr(nameAt + 6, nameEnd - nameAt - 6);
 
@@ -234,7 +246,9 @@ inline Score ScorePanel(
 
     for (const TruthRow& row : truth)
     {
-        if (vocabulary.count(row.name) > 0)
+        if (row.checkText)
+            ++score.textRows;
+        else if (vocabulary.count(row.name) > 0)
             ++score.truthRows;
     }
 
@@ -252,6 +266,14 @@ inline Score ScorePanel(
         }
 
         const TruthRow& want = truth[static_cast<std::size_t>(ti)];
+        if (want.checkText)
+        {
+            if (ji >= 0 && rows[ji].name == want.name && rows[ji].quantity == want.quantity)
+                ++score.correctTextRows;
+            else
+                issues.push_back("    TEXT     expected " + std::to_string(want.quantity) + "x " + want.name);
+            continue;
+        }
         const bool reportable = vocabulary.count(want.name) > 0;
 
         if (!reportable)

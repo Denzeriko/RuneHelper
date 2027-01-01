@@ -36,8 +36,8 @@ bool PassesSelfCheck(const std::filesystem::path& binary)
 
     if (result.timedOut)
     {
-        LOG_INFO("Update: the new binary kept running after --version, taken as a version without that switch");
-        return true;
+        LOG_ERROR("Update: the new binary timed out on --version");
+        return false;
     }
 
     if (result.exitCode != 0)

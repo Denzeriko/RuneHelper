@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/Sha256.h"
 #include "core/UpdateChecker.h"
 #include "platform/PlatformShell.h"
 
@@ -348,6 +350,16 @@ void TestDownloadCancellation()
     }
 }
 
+void TestSelfCheckTimeout()
+{
+    const auto paths = UpdatePathsFor(TestExecutable());
+    std::ofstream(paths.current) << "old";
+    std::ofstream(paths.download) << "new";
+    Require(!ApplyUpdate({ "", 3, Sha256Hex("new") }, paths), "hung update was installed");
+    Require(FileMatches(paths.current, 3, Sha256Hex("old")), "current executable was replaced");
+    Require(!std::filesystem::exists(paths.download), "failed download left behind");
+}
+
 void TestApplyCancellation()
 {
     for (bool committed : { false, true })
@@ -375,7 +387,7 @@ std::filesystem::path CurrentExecutablePath()
 
 ProcessResult RunProcess(const std::filesystem::path&, const std::vector<std::string>&, std::chrono::milliseconds)
 {
-    throw std::runtime_error("test attempted to run a real update binary");
+    return { true, true, -1 };
 }
 
 int main()
@@ -398,6 +410,7 @@ int main()
         { "install failures", TestInstallFailures },
         { "download cancellation", TestDownloadCancellation },
         { "apply cancellation", TestApplyCancellation },
+        { "self-check timeout", TestSelfCheckTimeout },
     };
 
     for (const auto& [name, run] : cases)

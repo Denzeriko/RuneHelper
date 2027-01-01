@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -50,6 +51,16 @@ struct FrameContext
     std::optional<TextLevels> levels;
 };
 
+struct OverlayPanelKey
+{
+    std::uint64_t revision;
+    int fontSize;
+    bool background;
+    bool outline;
+
+    bool operator==(const OverlayPanelKey&) const = default;
+};
+
 class Feature
 {
 public:
@@ -69,11 +80,16 @@ public:
 
     virtual bool NeedsFrame() const { return false; }
 
-    virtual void Tick() {}
+    virtual void Tick(const AppConfig&) {}
 
     virtual void OnCopiedItem(const CopiedItem&, const AppConfig&) {}
 
-    virtual void AppendOverlay(OverlayFrame&, const AppConfig&) const {}
+    virtual std::optional<OverlayPanelKey> PanelKey(const AppConfig&, std::chrono::steady_clock::time_point) const
+    {
+        return std::nullopt;
+    }
+
+    virtual OverlayPanel BuildPanel(const OverlayPanelKey&, const std::vector<OverlayPanel>&) const { return {}; }
 
     virtual void DrawTools(UIManager&) {}
 
@@ -96,9 +112,14 @@ public:
     void RunFrame(FrameContext& frame);
     std::uint64_t FrameRevision() const;
     bool NeedsFrame() const;
+    bool UpdatePanels(const AppConfig& config, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+
+    const std::vector<OverlayPanel>& Panels() const { return panels_; }
 
     const std::vector<std::unique_ptr<Feature>>& All() const { return features_; }
 
 private:
     std::vector<std::unique_ptr<Feature>> features_;
+    std::vector<std::optional<OverlayPanelKey>> panelKeys_;
+    std::vector<OverlayPanel> panels_;
 };

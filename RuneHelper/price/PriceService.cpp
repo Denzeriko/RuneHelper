@@ -74,67 +74,12 @@ PriceStatus PriceService::Status() const
     return cache_.Status();
 }
 
-ResolvedPrice PriceService::Resolve(const std::string& rawName, int quantity)
+std::shared_ptr<const PriceSnapshot> PriceService::Snapshot(PriceStatus* status) const
 {
-    std::lock_guard lock(namesMutex_);
-    for (int attempt = 0; attempt < 2; ++attempt)
-    {
-        const auto version = cache_.Version();
-        if (namesVersion_ != version)
-        {
-            names_.reset();
-            resolvedNames_.clear();
-            namesVersion_ = version;
-        }
-
-        if (const auto it = resolvedNames_.find(rawName); it != resolvedNames_.end())
-        {
-            ResolvedPrice resolved = it->second;
-            if (cache_.Version() != version)
-                continue;
-            resolved.totalEx = resolved.unitEx.value_or(0.0) * quantity;
-            return resolved;
-        }
-
-        ResolvedPrice resolved;
-        resolved.name = rawName;
-        auto price = cache_.GetPrice(rawName);
-        if (price)
-            resolved.confidence = 100;
-        else
-        {
-            if (!names_)
-                names_ = std::make_shared<const NameMatcher>(NameMatcher::Build(cache_.GetAllItemNames()));
-            if (auto guess = names_->FindBest(rawName))
-            {
-                resolved.name = guess->name;
-                resolved.confidence = guess->confidence;
-                price = cache_.GetPrice(guess->name);
-            }
-        }
-
-        if (cache_.Version() != version)
-            continue;
-
-        resolved.unitEx = price;
-        if (resolvedNames_.size() >= 1024)
-            resolvedNames_.clear();
-        resolvedNames_.emplace(rawName, resolved);
-        resolved.totalEx = price.value_or(0.0) * quantity;
-        return resolved;
-    }
-
-    ResolvedPrice resolved;
-    resolved.name = rawName;
-    return resolved;
+    return cache_.Snapshot(status);
 }
 
 std::uint64_t PriceService::Version() const
 {
     return cache_.Version();
-}
-
-double PriceService::DivineRate() const
-{
-    return cache_.DivineRate();
 }

@@ -43,6 +43,17 @@ runehelper_add_program(ocr_service_cancel services/ocr_service_cancel.cpp)
 runehelper_add_program(update_checker services/update_checker.cpp)
 runehelper_add_program(price_cache services/price_cache.cpp)
 
+runehelper_add_program(feature_flows services/feature_flows.cpp)
+target_sources(feature_flows PRIVATE
+    "${CMAKE_SOURCE_DIR}/RuneHelper/features/CurrencyPriceFeature.cpp"
+    "${CMAKE_SOURCE_DIR}/RuneHelper/features/ExpeditionFeature.cpp"
+    "${CMAKE_SOURCE_DIR}/RuneHelper/features/MapCheckFeature.cpp"
+    "${CMAKE_SOURCE_DIR}/RuneHelper/features/PriceOverlayFeature.cpp"
+    "${CMAKE_SOURCE_DIR}/RuneHelper/ui/UiWidgets.cpp"
+)
+target_link_libraries(feature_flows PRIVATE imgui)
+add_test(NAME feature_flows COMMAND feature_flows)
+
 add_test(NAME price_cache COMMAND price_cache)
 set_tests_properties(price_cache PROPERTIES TIMEOUT 60)
 
@@ -116,7 +127,7 @@ add_test(
 )
 
 add_custom_target(runehelper_tests
-    DEPENDS ocr_golden ocr_robustness ocr_row_cache ocr_rune_tiles unit_tests ocr_service_cancel update_checker price_cache
+    DEPENDS ocr_golden ocr_robustness ocr_row_cache ocr_rune_tiles unit_tests ocr_service_cancel update_checker price_cache feature_flows
 )
 
 if(RUNEHELPER_LINUX_BACKEND STREQUAL "wayland")

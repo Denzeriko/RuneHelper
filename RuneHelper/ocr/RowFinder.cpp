@@ -22,6 +22,8 @@ constexpr int kPaddingAbovePercent = 66;
 constexpr int kPaddingBelowPercent = 33;
 constexpr int kMinVerticalPadding = 2;
 constexpr double kMaxTextBandInkRatio = 0.25;
+constexpr double kDenseTextInkRatio = 0.32;
+constexpr double kMaxHorizontalInkRatio = 0.20;
 constexpr int kTextEdgeRowPercent = 20;
 constexpr double kTextEdgeTolerance = 0.08;
 
@@ -80,6 +82,23 @@ cv::Mat TextColumnInk(const cv::Mat& gray)
     EraseRightFrame(dark);
 
     return dark;
+}
+
+bool HasDivider(const cv::Mat& band)
+{
+    const int limit = static_cast<int>(band.cols * kMaxHorizontalInkRatio);
+    for (int y = 0; y < band.rows; ++y)
+    {
+        const auto* row = band.ptr<unsigned char>(y);
+        int run = 0;
+        for (int x = 0; x < band.cols; ++x)
+        {
+            run = row[x] ? run + 1 : 0;
+            if (run > limit)
+                return true;
+        }
+    }
+    return false;
 }
 
 std::vector<Band> FindInkBands(const cv::Mat& dark)
@@ -216,6 +235,9 @@ std::vector<cv::Rect> FindLootRows(const cv::Mat& gray)
         if (h < kMinTextBandHeight || h > maxHeight || !reaches[i])
             continue;
 
+        if (h * 2 <= median && i + 1 < bands.size() && bands[i + 1].first - band.second <= median && reaches[i + 1])
+            continue;
+
         const int reference = median > 0 ? median : h;
         const int padAbove = std::max(kMinVerticalPadding, reference * kPaddingAbovePercent / 100);
         const int padBelow = std::max(kMinVerticalPadding, reference * kPaddingBelowPercent / 100);
@@ -225,7 +247,8 @@ std::vector<cv::Rect> FindLootRows(const cv::Mat& gray)
         const cv::Rect rect(0, y, dark.cols, y2 - y);
         const double inkRatio = static_cast<double>(cv::countNonZero(dark(rect))) / rect.area();
 
-        if (inkRatio <= kMaxTextBandInkRatio)
+        if (inkRatio <= kMaxTextBandInkRatio ||
+            (y > 0 && y2 < gray.rows && inkRatio <= kDenseTextInkRatio && !HasDivider(dark.rowRange(band.first, band.second + 1))))
             rows.push_back(cv::Rect(0, y, gray.cols, y2 - y));
     }
 

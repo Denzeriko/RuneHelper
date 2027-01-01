@@ -289,17 +289,6 @@ cv::Mat RuneTileLocator::PanelView(const cv::Mat& image) const
     return reduced;
 }
 
-bool RuneTileLocator::StripBounds(const cv::Mat& gray, int top, int bottom, int& left, int& right)
-{
-    if (gray.empty() || gray.type() != CV_8UC1)
-        return false;
-
-    if (top < 0 || bottom >= gray.rows || bottom - top + 1 < kMinBandHeight)
-        return false;
-
-    return StripBoundsFromSpread(ColumnSpread(gray, RuneTileBand{ top, bottom }), left, right);
-}
-
 std::vector<cv::Rect> RuneTileLocator::TilesIn(const cv::Mat& gray, const RuneTileBand& band, int count) const
 {
     if (count <= 0 || count > kMaxTilesPerRow || gray.empty() || gray.type() != CV_8UC1)

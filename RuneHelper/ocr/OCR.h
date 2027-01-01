@@ -2,8 +2,8 @@
 
 #include <opencv2/core.hpp>
 
+#include <chrono>
 #include <cstddef>
-#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -34,18 +34,22 @@ public:
 
     bool Init(std::string_view model);
 
-    std::vector<LootLine> RecognizeLoot(const cv::Mat& source, OcrRowCache* rowCache = nullptr, bool saveDebug = false);
+    std::vector<LootLine> RecognizeLoot(
+        const cv::Mat& source,
+        OcrRowCache* rowCache = nullptr,
+        bool* debugSaved = nullptr,
+        std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)()
+    );
 
 private:
     void ReportPreparation(bool scaled, bool normalized, int sourceWidth, int readWidth, double p50, double p95);
     void ReportPanel(const cv::Rect& panel, const cv::Size& source);
 
-    bool initialized_ = false;
     bool readScaled_ = false;
     bool readNormalized_ = false;
     bool readTrimmed_ = false;
 
     LineReader reader_;
-    std::size_t workers_ = 1;
+    std::size_t workerLimit_ = 1;
     std::mutex mutex_;
 };

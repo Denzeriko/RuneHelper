@@ -10,8 +10,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <exception>
+#include <filesystem>
+#include <functional>
 #include <optional>
+#include <system_error>
 #include <thread>
 
 namespace
@@ -28,6 +32,7 @@ struct RowJob
     int offsetX = 0;
     int offsetY = 0;
     bool reused = false;
+    bool debugSaved = false;
     std::optional<LootLine> line;
 };
 
@@ -104,16 +109,22 @@ std::vector<RowJob> CutRows(
     return jobs;
 }
 
-std::optional<LootLine> ReadRow(const LineReader& reader, const cv::Mat& textGray, const std::filesystem::path& debugPath)
+std::optional<LootLine> ReadRow(
+    const LineReader& reader,
+    const cv::Mat& textGray,
+    const std::filesystem::path& debugPath,
+    bool& debugSaved
+)
 {
     if (textGray.empty())
         return std::nullopt;
 
+    bool imageSaved = false;
     if (!debugPath.empty())
     {
         cv::Mat input;
         reader.Prepare(textGray).convertTo(input, CV_8U, 255.0);
-        SaveOcrDebugImage(debugPath, input);
+        imageSaved = SaveOcrDebugImage(debugPath, input);
     }
 
     const LineReader::Result read = reader.Read(textGray);
@@ -121,17 +132,17 @@ std::optional<LootLine> ReadRow(const LineReader& reader, const cv::Mat& textGra
 
     if (line.empty())
     {
-        SaveOcrDebugText(debugPath, read.text, line, read.confidence, "rejected_empty");
+        debugSaved = imageSaved && SaveOcrDebugText(debugPath, read.text, line, read.confidence, "rejected_empty");
         return std::nullopt;
     }
 
     if (read.confidence < kMinReadConfidence)
     {
-        SaveOcrDebugText(debugPath, read.text, line, read.confidence, "rejected_low_confidence");
+        debugSaved = imageSaved && SaveOcrDebugText(debugPath, read.text, line, read.confidence, "rejected_low_confidence");
         return std::nullopt;
     }
 
-    SaveOcrDebugText(debugPath, read.text, line, read.confidence, "accepted");
+    debugSaved = imageSaved && SaveOcrDebugText(debugPath, read.text, line, read.confidence, "accepted");
 
     return LootLine{ line, 0, 0, textGray.cols, textGray.rows, read.confidence };
 }
@@ -140,7 +151,7 @@ void ReadRowLoggingErrors(const LineReader& reader, RowJob& job, std::atomic<boo
 {
     try
     {
-        job.line = ReadRow(reader, job.textGray, job.debugPath);
+        job.line = ReadRow(reader, job.textGray, job.debugPath, job.debugSaved);
     }
     catch (const std::exception& error)
     {
@@ -154,39 +165,59 @@ void ReadRowLoggingErrors(const LineReader& reader, RowJob& job, std::atomic<boo
     }
 }
 
-void ReadRows(const LineReader& reader, std::vector<RowJob>& jobs, std::size_t maxWorkers)
+void ReadRows(const LineReader& reader, std::vector<RowJob>& jobs, std::size_t workerLimit)
 {
-    std::vector<std::size_t> pending;
-    pending.reserve(jobs.size());
+    const auto count = static_cast<std::size_t>(std::ranges::count(jobs, false, &RowJob::reused));
+    if (count == 0)
+        return;
 
-    for (std::size_t i = 0; i < jobs.size(); ++i)
-    {
-        if (!jobs[i].reused)
-            pending.push_back(i);
-    }
-
-    std::atomic<std::size_t> next{ 0 };
     std::atomic<bool> errorLogged{ false };
-
-    auto readPending = [&]
+    const auto workers = (std::min)(workerLimit, count);
+    if (workers == 1)
     {
-        for (std::size_t i = next++; i < pending.size(); i = next++)
-            ReadRowLoggingErrors(reader, jobs[pending[i]], errorLogged);
-    };
-
-    const std::size_t workers = (std::min)(maxWorkers, pending.size());
-
-    if (workers <= 1)
-    {
-        readPending();
+        for (auto& job : jobs)
+            if (!job.reused)
+                ReadRowLoggingErrors(reader, job, errorLogged);
         return;
     }
 
-    std::vector<std::jthread> pool;
-    pool.reserve(workers);
+    std::vector<RowJob*> pending;
+    pending.reserve(count);
+    for (auto& job : jobs)
+        if (!job.reused)
+            pending.push_back(&job);
 
-    for (std::size_t worker = 0; worker < workers; ++worker)
-        pool.emplace_back(readPending);
+    std::ranges::sort(
+        pending,
+        std::greater{},
+        [](const RowJob* job) { return static_cast<double>(job->textGray.cols) / (std::max)(1, job->textGray.rows); }
+    );
+
+    std::atomic<std::size_t> next{ 0 };
+    const auto readPending = [&]
+    {
+        for (;;)
+        {
+            const auto index = next.fetch_add(1, std::memory_order_relaxed);
+            if (index >= pending.size())
+                return;
+            ReadRowLoggingErrors(reader, *pending[index], errorLogged);
+        }
+    };
+
+    std::vector<std::jthread> helpers;
+    helpers.reserve(workers - 1);
+    try
+    {
+        for (std::size_t i = 1; i < workers; ++i)
+            helpers.emplace_back(readPending);
+    }
+    catch (const std::system_error& error)
+    {
+        LOG_ERROR(std::string("OCR worker creation failed: ") + error.what());
+    }
+
+    readPending();
 }
 
 void StoreRows(OcrRowCache& rowCache, const std::vector<RowJob>& jobs)
@@ -234,9 +265,8 @@ bool OCR::Init(std::string_view model)
         return false;
     }
 
-    workers_ = OcrWorkerCount();
-    initialized_ = true;
-    LOG_INFO("OCR initialized, workers: " + std::to_string(workers_));
+    workerLimit_ = OcrWorkerCount();
+    LOG_INFO("OCR initialized, worker limit: " + std::to_string(workerLimit_));
 
     return true;
 }
@@ -300,12 +330,18 @@ void OCR::ReportPanel(const cv::Rect& panel, const cv::Size& source)
     }
 }
 
-std::vector<LootLine> OCR::RecognizeLoot(const cv::Mat& source, OcrRowCache* rowCache, bool saveDebug)
+std::vector<LootLine> OCR::RecognizeLoot(
+    const cv::Mat& source,
+    OcrRowCache* rowCache,
+    bool* debugSaved,
+    std::chrono::steady_clock::time_point deadline
+)
 {
-    if (!initialized_ || source.empty())
-        return {};
-
+    if (debugSaved)
+        *debugSaved = false;
     std::lock_guard lock(mutex_);
+    if (!reader_.Loaded() || source.empty())
+        return {};
 
     const cv::Rect whole(0, 0, source.cols, source.rows);
     const cv::Rect panel = ChoosePanel(source, rowCache);
@@ -319,22 +355,23 @@ std::vector<LootLine> OCR::RecognizeLoot(const cv::Mat& source, OcrRowCache* row
     ReportPreparation(prepared.scaled, prepared.normalized, panel.width, gray.cols, prepared.levels.p50, prepared.levels.p95);
 
     OcrDebugDump debug;
-    const bool debugOCR = saveDebug && debug.Start(source, gray, prepared.scaled || prepared.normalized || panel != whole);
+    const bool debugOCR = debugSaved && std::chrono::steady_clock::now() < deadline &&
+                          debug.Start(source, gray, prepared.scaled || prepared.normalized || panel != whole);
 
     const std::vector<cv::Rect> rows = FindLootRows(gray);
     const std::vector<int> textStarts = FindTextStartX(gray, rows);
     OcrRowCache* const reusableRows = debugOCR ? nullptr : rowCache;
 
     std::vector<RowJob> jobs = CutRows(gray, rows, textStarts, reusableRows, debugOCR ? &debug : nullptr);
-    ReadRows(reader_, jobs, workers_);
+    ReadRows(reader_, jobs, workerLimit_);
 
-    if (reusableRows)
-        StoreRows(*reusableRows, jobs);
+    if (rowCache)
+        StoreRows(*rowCache, jobs);
 
     std::vector<LootLine> result = ToSourceLines(jobs, panel, prepared.scale);
 
     if (debugOCR)
-        debug.Finish();
+        *debugSaved = std::ranges::all_of(jobs, &RowJob::debugSaved) && debug.Finish(deadline);
 
     return result;
 }

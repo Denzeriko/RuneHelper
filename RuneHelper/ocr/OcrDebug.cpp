@@ -16,12 +16,15 @@ namespace
 {
 std::filesystem::path PrepareOcrDebugDir()
 {
-    std::filesystem::path dir = GetUserDataDir() / "ocr_debug" / "latest";
+    std::filesystem::path dir = GetUserDataDir() / "ocr_debug" / "pending";
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     if (ec)
+    {
         LOG_ERROR("OCR debug remove_all failed: " + ec.message());
+        return {};
+    }
 
     ec.clear();
     std::filesystem::create_directories(dir, ec);
@@ -31,7 +34,6 @@ std::filesystem::path PrepareOcrDebugDir()
         return {};
     }
 
-    LOG_INFO("OCR debug screenshots: " + PathToUtf8(dir));
     return dir;
 }
 }
@@ -57,10 +59,11 @@ bool SaveOcrDebugImage(const std::filesystem::path& path, const cv::Mat& img)
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
 
+    file.close();
     return static_cast<bool>(file);
 }
 
-void SaveOcrDebugText(
+bool SaveOcrDebugText(
     const std::filesystem::path& debugPath,
     const std::string& rawText,
     const std::string& trimmedText,
@@ -69,19 +72,30 @@ void SaveOcrDebugText(
 )
 {
     if (debugPath.empty())
-        return;
+        return false;
 
     std::filesystem::path path = debugPath;
     path.replace_extension(".txt");
 
     std::ofstream file(path);
     if (!file)
-        return;
+        return false;
 
     file << "status: " << status << '\n';
     file << "confidence: " << confidence << '\n';
     file << "raw: " << rawText << '\n';
     file << "trimmed: " << trimmedText << '\n';
+    file.close();
+    return static_cast<bool>(file);
+}
+
+OcrDebugDump::~OcrDebugDump()
+{
+    if (!dir_.empty())
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(dir_, ignored);
+    }
 }
 
 bool OcrDebugDump::Start(const cv::Mat& source, const cv::Mat& gray, bool savePrepared)
@@ -91,10 +105,8 @@ bool OcrDebugDump::Start(const cv::Mat& source, const cv::Mat& gray, bool savePr
     if (dir_.empty())
         return false;
 
-    SaveOcrDebugImage(dir_ / "source.png", source);
-
-    if (savePrepared)
-        SaveOcrDebugImage(dir_ / "prepared.png", gray);
+    if (!SaveOcrDebugImage(dir_ / "source.png", source) || (savePrepared && !SaveOcrDebugImage(dir_ / "prepared.png", gray)))
+        return false;
 
     cv::cvtColor(gray, rows_, cv::COLOR_GRAY2BGR);
 
@@ -109,8 +121,8 @@ std::filesystem::path OcrDebugDump::SaveRow(
     int textX
 )
 {
-    SaveOcrDebugImage(RowPath(index, "row"), rowGray);
-    SaveOcrDebugImage(RowPath(index, "text"), textGray);
+    if (!SaveOcrDebugImage(RowPath(index, "row"), rowGray) || !SaveOcrDebugImage(RowPath(index, "text"), textGray))
+        rowsSaved_ = false;
 
     cv::rectangle(rows_, rowRect, cv::Scalar(0, 255, 0), 2);
     cv::line(rows_, cv::Point(textX, rowRect.y), cv::Point(textX, rowRect.y + rowRect.height), cv::Scalar(255, 0, 0), 2);
@@ -118,9 +130,26 @@ std::filesystem::path OcrDebugDump::SaveRow(
     return RowPath(index, "read");
 }
 
-void OcrDebugDump::Finish() const
+bool OcrDebugDump::Finish(std::chrono::steady_clock::time_point deadline)
 {
-    SaveOcrDebugImage(dir_ / "rows_detected.png", rows_);
+    if (!rowsSaved_ || std::chrono::steady_clock::now() >= deadline || !SaveOcrDebugImage(dir_ / "rows_detected.png", rows_) ||
+        std::chrono::steady_clock::now() >= deadline)
+        return false;
+
+    const auto latest = dir_.parent_path() / "latest";
+    std::error_code ec;
+    std::filesystem::remove_all(latest, ec);
+    if (!ec)
+        std::filesystem::rename(dir_, latest, ec);
+    if (ec)
+    {
+        LOG_ERROR("OCR debug publish failed: " + ec.message());
+        return false;
+    }
+
+    dir_.clear();
+    LOG_INFO("OCR debug screenshots: " + PathToUtf8(latest));
+    return true;
 }
 
 std::filesystem::path OcrDebugDump::RowPath(std::size_t index, const char* suffix) const

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -31,7 +32,12 @@ public:
     bool LoadLanguage(const std::string& language);
     std::pair<std::uint64_t, std::uint64_t> FrameRevision() const;
     bool NeedsFrame() const;
-    std::vector<LootLine> RecognizeLoot(const cv::Mat& image, OcrRowCache& rowCache, bool saveDebug);
+    std::vector<LootLine> RecognizeLoot(
+        const cv::Mat& image,
+        OcrRowCache& rowCache,
+        bool* debugSaved = nullptr,
+        std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)()
+    );
     OcrPipelineResult BuildFrame(
         const std::vector<LootLine>& loot,
         const cv::Mat& image,

@@ -324,8 +324,9 @@ void ExpeditionFeature::StoreSettings()
 
 void ExpeditionFeature::OnFrame(FrameContext& frame)
 {
-    if (regionDirty_.exchange(false))
+    if (regionDirty_.exchange(false) || lastRegion_ != frame.region)
     {
+        lastRegion_ = frame.region;
         tiles_ = RuneTileLocator{};
         ForgetMarks();
     }

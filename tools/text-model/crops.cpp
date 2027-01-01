@@ -129,7 +129,10 @@ int main(int argc, char** argv)
             const fs::path relative = fs::relative(file, panelsDir);
             const std::string resolution = relative.begin()->string();
 
-            ocr.RecognizeLoot(Render(file, std::stod(resolution), scene), nullptr, true);
+            bool saved = false;
+            ocr.RecognizeLoot(Render(file, std::stod(resolution), scene), nullptr, &saved);
+            if (!saved)
+                return 1;
             crops += CopyRows(debugDir, target, resolution + "_" + file.stem().string());
         }
 

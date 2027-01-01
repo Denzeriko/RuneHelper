@@ -381,11 +381,6 @@ bool WaylandSession::DispatchFor(int timeoutMs)
     return wl_display_read_events(display_) != -1 && wl_display_dispatch_pending(display_) != -1;
 }
 
-bool WaylandSession::DispatchPending()
-{
-    return display_ && wl_display_dispatch_pending(display_) != -1;
-}
-
 bool WaylandSession::DispatchNonBlocking()
 {
     if (!display_)

@@ -71,9 +71,14 @@ bool OcrPipeline::NeedsFrame() const
     return features_.NeedsFrame();
 }
 
-std::vector<LootLine> OcrPipeline::RecognizeLoot(const cv::Mat& image, OcrRowCache& rowCache, bool saveDebug)
+std::vector<LootLine> OcrPipeline::RecognizeLoot(
+    const cv::Mat& image,
+    OcrRowCache& rowCache,
+    bool* debugSaved,
+    std::chrono::steady_clock::time_point deadline
+)
 {
-    return ocr_.RecognizeLoot(image, &rowCache, saveDebug);
+    return ocr_.RecognizeLoot(image, &rowCache, debugSaved, deadline);
 }
 
 OcrPipelineResult OcrPipeline::BuildFrame(
@@ -87,12 +92,13 @@ OcrPipelineResult OcrPipeline::BuildFrame(
     std::vector<FrameRow> rows = ParseLootRows(loot, region, config, translations_.Empty() ? nullptr : &translations_);
     const auto& recipes = SharedRecipeDatabase();
     const bool priceSearchEnabled = config.priceSearchEnabled;
-    const bool pricesLoaded = priceSearchEnabled && prices_.Status().priceCount > 0;
+    const auto prices = prices_.Snapshot();
+    const bool pricesLoaded = priceSearchEnabled && !prices->dump.items.empty();
 
     for (FrameRow& row : rows)
     {
         if (priceSearchEnabled)
-            row.price = prices_.Resolve(row.name, row.quantity);
+            row.price = prices->Resolve(row.name, row.quantity);
 
         row.missingPrice =
             pricesLoaded && !row.price.unitEx && recipes.Loaded() && recipes.FindRecipe(row.name, row.quantity) != nullptr;
@@ -114,7 +120,7 @@ OcrPipelineResult OcrPipeline::BuildFrame(
         region,
         rows,
         config,
-        prices_.DivineRate(),
+        prices->dump.divineToEx,
         rowOverlays,
         result.overlay,
         result.debug,

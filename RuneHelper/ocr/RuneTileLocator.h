@@ -26,8 +26,6 @@ public:
     std::vector<cv::Rect> TilesForRow(const cv::Mat& gray, int textTop, int count) const;
     std::vector<std::vector<cv::Rect>> TilesForRows(const cv::Mat& gray, const std::vector<std::pair<int, int>>& rows) const;
 
-    static bool StripBounds(const cv::Mat& gray, int top, int bottom, int& left, int& right);
-
 private:
     const RuneTileBand* BandContaining(int y) const;
     const RuneTileBand* BandAbove(int y) const;

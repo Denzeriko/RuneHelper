@@ -67,6 +67,7 @@ private:
     const RecipeDatabase& database_ = SharedRecipeDatabase();
     RecipeUpdater updater_;
     RuneTileLocator tiles_;
+    cv::Rect lastRegion_;
     std::atomic<bool> regionDirty_{ false };
     std::atomic<std::uint64_t> frameRevision_{ 0 };
     bool retryMarks_ = false;

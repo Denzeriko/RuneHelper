@@ -116,14 +116,15 @@ void RuneHelperApp::MainLoop()
         PublishStatus();
 
         ui_.Pump();
-        overlay_.PumpMessages();
 
         HandleCommands(ui_.TakeCommands());
 
-        UpdateClipboard();
+        const AppConfig config = configManager_.Snapshot();
+        prices_.Tick(config);
+        UpdateClipboard(config);
 
         for (const auto& feature : features_.All())
-            feature->Tick();
+            feature->Tick(config);
 
         FinishBugReport();
 
@@ -134,17 +135,13 @@ void RuneHelperApp::MainLoop()
         }
         configManager_.SaveIfSettled();
 
-        const AppConfig config = configManager_.Snapshot();
-
-        prices_.Tick(config);
-
         UpdateRegionPreview(config);
-
-        UpdateOverlay();
+        UpdateOverlay(config);
 
         overlay_.SetFontSize(config.overlayFontSize);
         overlay_.SetBackground(config.overlayBackground);
         overlay_.SetOutline(config.overlayOutline);
+        overlay_.PumpMessages();
 
         const auto now = std::chrono::steady_clock::now();
 
@@ -188,7 +185,10 @@ void RuneHelperApp::HandleCommands(const std::vector<UICommand>& commands)
             break;
         case UICommand::ToggleOcr: configManager_.Update([](AppConfig& config) { config.ocrEnabled = !config.ocrEnabled; }); break;
         case UICommand::SingleSnapshot: ocrService_.RequestSingleSnapshot(); break;
-        case UICommand::SaveOcrDebug: ocrService_.RequestDebugDump(); break;
+        case UICommand::SaveOcrDebug:
+            if (!reportDump_.valid())
+                ocrService_.RequestDebugDump();
+            break;
         case UICommand::CreateReport: StartBugReport(); break;
         case UICommand::InstallUpdate: updateChecker_.StartInstall(); break;
         case UICommand::RegisterHotkeys: ui_.RegisterHotkeys(); break;
@@ -220,31 +220,28 @@ void RuneHelperApp::SelectRegion()
 
 void RuneHelperApp::StartBugReport()
 {
-    if (reportPending_)
+    if (reportDump_.valid())
         return;
 
-    reportPending_ = true;
-    reportDumps_ = ocrService_.DebugDumpsWritten();
-    reportStarted_ = std::chrono::steady_clock::now();
-
-    ocrService_.RequestDebugDump();
+    reportDeadline_ = std::chrono::steady_clock::now() + kReportDumpWait;
+    reportDump_ = ocrService_.RequestDebugDump(reportDeadline_);
     ui_.State().report = ReportState::Collecting;
 }
 
 void RuneHelperApp::FinishBugReport()
 {
-    if (!reportPending_)
+    if (!reportDump_.valid())
         return;
 
-    const bool freshDump = ocrService_.DebugDumpsWritten() != reportDumps_;
-
-    if (!freshDump && std::chrono::steady_clock::now() - reportStarted_ < kReportDumpWait)
+    const bool ready = reportDump_.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    if (!ready && std::chrono::steady_clock::now() < reportDeadline_)
         return;
 
-    reportPending_ = false;
+    const bool freshDump = ready && reportDump_.get();
+    reportDump_ = {};
     configManager_.Flush();
 
-    const std::optional<std::filesystem::path> report = WriteBugReport(DescribeRun(freshDump));
+    const std::optional<std::filesystem::path> report = WriteBugReport(DescribeRun(freshDump), freshDump);
     UIState& state = ui_.State();
 
     state.report = report ? ReportState::Saved : ReportState::Failed;
@@ -263,15 +260,13 @@ std::string RuneHelperApp::DescribeRun(bool freshDump)
     text += std::string("Active window check: ") + (GameFocusSupported() ? "yes" : "no") + "\n";
     text += std::string("Overlay: ") + (ui_.State().overlayAvailable ? "ready" : "unavailable") + "\n";
     text += "Prices: " + std::to_string(priceStatus.priceCount) + " items" + (priceStatus.downloading ? ", downloading" : "") + "\n";
-    text += freshDump ? "OCR debug: read for this report\n" : "OCR debug: the region was not read, older files if any\n";
+    text += freshDump ? "OCR debug: read for this report\n" : "OCR debug: no fresh dump available, screenshots omitted\n";
 
     return text;
 }
 
-void RuneHelperApp::UpdateClipboard()
+void RuneHelperApp::UpdateClipboard(const AppConfig& config)
 {
-    const AppConfig config = configManager_.Snapshot();
-
     if (!config.showMapsTab && !config.currencyClipboardPriceEnabled)
     {
         clipboard_.Stop();
@@ -298,15 +293,15 @@ void RuneHelperApp::UpdateClipboard()
     ui_.State().clipboardUnavailable = !clipboard_.Running();
 }
 
-void RuneHelperApp::UpdateOverlay()
+void RuneHelperApp::UpdateOverlay(const AppConfig& config)
 {
-    ocrService_.ConsumeOverlayFrame(ocrFrame_);
+    const bool ocrChanged = ocrService_.ConsumeOverlayFrame(ocrFrame_);
+    if (!features_.UpdatePanels(config) && !ocrChanged)
+        return;
+
     OverlayFrame frame = ocrFrame_;
-    const auto config = configManager_.Snapshot();
-
-    for (const auto& feature : features_.All())
-        feature->AppendOverlay(frame, config);
-
+    const auto& panels = features_.Panels();
+    frame.panels.insert(frame.panels.end(), panels.begin(), panels.end());
     overlay_.SetFrame(std::move(frame));
 }
 

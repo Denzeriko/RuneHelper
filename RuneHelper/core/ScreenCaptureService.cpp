@@ -6,7 +6,7 @@
 #include "platform/linux/ScreenCapture.h"
 #endif
 
-cv::Mat ScreenCaptureService::CaptureRegion(const cv::Rect& region, const std::stop_token& stop)
+cv::Mat ScreenCaptureService::CaptureRegion(cv::Rect& region, const std::stop_token& stop)
 {
 #ifdef _WIN32
     if (stop.stop_requested())

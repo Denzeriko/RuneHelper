@@ -153,7 +153,7 @@ bool MapCheckFeature::Init(ConfigManager& configManager)
     return true;
 }
 
-void MapCheckFeature::Tick()
+void MapCheckFeature::Tick(const AppConfig& config)
 {
     if (chooseArea_)
     {
@@ -178,7 +178,7 @@ void MapCheckFeature::Tick()
         }
     }
 
-    if (!configManager_->Snapshot().showMapsTab)
+    if (!config.showMapsTab)
     {
         preview_ = false;
         visibleUntil_ = {};
@@ -202,24 +202,32 @@ void MapCheckFeature::Tick()
     }
 }
 
-void MapCheckFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& config) const
+bool MapCheckFeature::UseCursorAnchor() const
 {
-    const bool useCursor = cursorPosition_ && hasCursorAnchor_ && screenWidth_ > 0 && screenHeight_ > 0;
+    return cursorPosition_ && hasCursorAnchor_ && screenWidth_ > 0 && screenHeight_ > 0;
+}
 
-    if (!config.showMapsTab || (!useCursor && overlayArea_.empty()) || std::chrono::steady_clock::now() >= visibleUntil_)
-        return;
+std::optional<OverlayPanelKey> MapCheckFeature::PanelKey(const AppConfig& config, std::chrono::steady_clock::time_point now) const
+{
+    if (!config.showMapsTab || now >= visibleUntil_ || (!UseCursorAnchor() && overlayArea_.empty()))
+        return std::nullopt;
 
-    if (!preview_ && config.pauseWhenGameInactive && QueryGameFocus() == GameFocus::Inactive)
-        return;
+    if (!preview_ && (!item_ || (config.pauseWhenGameInactive && QueryGameFocus() == GameFocus::Inactive)))
+        return std::nullopt;
 
+    return OverlayPanelKey{ panelRevision_, config.mapsFontSize, config.mapsPanelBackground, config.mapsPanelOutline };
+}
+
+OverlayPanel MapCheckFeature::BuildPanel(const OverlayPanelKey& key, const std::vector<OverlayPanel>&) const
+{
     OverlayPanel panel;
     panel.x = overlayArea_.x;
     panel.y = overlayArea_.y;
     panel.width = overlayArea_.width;
     panel.height = overlayArea_.height;
-    panel.fontSize = config.mapsFontSize;
-    panel.background = config.mapsPanelBackground;
-    panel.outline = config.mapsPanelOutline;
+    panel.fontSize = key.fontSize;
+    panel.background = key.background;
+    panel.outline = key.outline;
 
     if (preview_)
     {
@@ -227,12 +235,10 @@ void MapCheckFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& config
         panel.lines.push_back({ "Copied Waystones and Tablets will appear here." });
         panel.lines.push_back({ "Keep matches are green; avoid matches are red." });
     }
-    else if (item_)
-        panel.lines = evaluation_.lines;
     else
-        return;
+        panel.lines = evaluation_.lines;
 
-    if (useCursor)
+    if (UseCursorAnchor())
     {
         panel.width = std::min(720, std::max(1, screenWidth_ - 2 * kOverlayPanelMargin));
         const int desiredHeight = std::max(180, static_cast<int>(panel.lines.size()) * (panel.fontSize * 3 / 2 + 8) + 24);
@@ -251,11 +257,12 @@ void MapCheckFeature::AppendOverlay(OverlayFrame& frame, const AppConfig& config
         panel.y = position.y;
     }
 
-    frame.panels.push_back(std::move(panel));
+    return panel;
 }
 
 void MapCheckFeature::EvaluateItem()
 {
+    ++panelRevision_;
     evaluation_ = {};
     if (!item_)
         return;

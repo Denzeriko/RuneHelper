@@ -6,6 +6,7 @@
 #include "common/AtomicFile.h"
 #include "common/JsonRead.h"
 #include "common/Logger.h"
+#include "common/Sha256.h"
 #include "platform/PlatformPaths.h"
 
 #include "nlohmann/json.hpp"
@@ -14,7 +15,7 @@ using json = nlohmann::json;
 
 namespace
 {
-std::string DumpFileNameForLeague(const std::string& league)
+std::string LegacyDumpFileName(const std::string& league)
 {
     std::string suffix;
     suffix.reserve(league.size());
@@ -38,13 +39,15 @@ std::string DumpFileNameForLeague(const std::string& league)
 
 std::filesystem::path DumpPathForLeague(const std::string& league)
 {
-    return GetUserDataDir() / DumpFileNameForLeague(league);
+    return GetUserDataDir() / ("prices_dump_v2." + Sha256Hex(league) + ".json");
 }
 }
 
 std::optional<PriceDump> JsonPriceStore::Load(const std::string& league)
 {
     std::ifstream file(DumpPathForLeague(league));
+    if (!file)
+        file.open(GetUserDataDir() / LegacyDumpFileName(league));
 
     if (!file)
         return std::nullopt;
@@ -57,7 +60,7 @@ std::optional<PriceDump> JsonPriceStore::Load(const std::string& league)
         return std::nullopt;
     }
 
-    if (!value.contains("items") || !value["items"].is_object())
+    if (JsonValue(value, "league", "") != league || !value.contains("items") || !value["items"].is_object())
         return std::nullopt;
 
     PriceDump dump;

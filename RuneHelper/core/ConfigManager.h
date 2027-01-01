@@ -35,6 +35,6 @@ private:
     AppConfig config_;
     nlohmann::json features_ = nlohmann::json::object();
     bool changed_ = false;
-    std::chrono::steady_clock::time_point changedAt_{};
+    std::chrono::steady_clock::time_point saveAt_{};
     mutable std::mutex mutex_;
 };

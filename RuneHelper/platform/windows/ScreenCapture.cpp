@@ -4,7 +4,7 @@
 
 #include <opencv2/imgproc.hpp>
 
-cv::Mat CaptureRegion(const cv::Rect& region)
+cv::Mat CaptureRegion(cv::Rect& region)
 {
     if (region.width <= 0 || region.height <= 0)
         return {};
@@ -81,5 +81,6 @@ cv::Mat CaptureRegion(const cv::Rect& region)
     DeleteDC(memoryDC);
     ReleaseDC(nullptr, screenDC);
 
+    region = safeRegion;
     return result;
 }

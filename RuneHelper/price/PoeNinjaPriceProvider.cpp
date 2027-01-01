@@ -3,6 +3,7 @@
 #include <atomic>
 #include <thread>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
@@ -288,7 +289,7 @@ PriceTable PoeNinjaPriceProvider::ParseCategoryDump(const json& j)
 
     const double exPerPrimary = primary == "exalted" ? 1.0 : JsonValue(*rates, "exalted", 0.0);
     const double divinePerPrimary = primary == "divine" ? 1.0 : JsonValue(*rates, "divine", 0.0);
-    if (exPerPrimary <= 0.0 || divinePerPrimary <= 0.0)
+    if (exPerPrimary <= 0.0 || divinePerPrimary <= 0.0 || !std::isfinite(exPerPrimary / divinePerPrimary))
     {
         LOG_ERROR("PoeNinjaPriceProvider::ParseCategoryDump() invalid exchange rates");
         return FailedTable();
@@ -304,8 +305,8 @@ PriceTable PoeNinjaPriceProvider::ParseCategoryDump(const json& j)
         std::string id = JsonValue(item, "id", "");
         std::string name = JsonValue(item, "name", "");
 
-        if (!id.empty() && !name.empty())
-            idToName.emplace(std::move(id), std::move(name));
+        if (id.empty() || name.empty() || !idToName.emplace(std::move(id), std::move(name)).second)
+            result.complete = false;
     }
 
     result.items.reserve(lines->size());
@@ -313,20 +314,31 @@ PriceTable PoeNinjaPriceProvider::ParseCategoryDump(const json& j)
     {
         const std::string id = JsonValue(line, "id", "");
 
-        if (id.empty())
+        const auto item = idToName.find(id);
+        const auto value = line.find("primaryValue");
+        if (item == idToName.end() || value == line.end())
+        {
+            result.complete = false;
+            continue;
+        }
+
+        if (value->is_null())
             continue;
 
-        auto it = idToName.find(id);
-
-        if (it == idToName.end())
+        const double price = value->is_number() ? value->get<double>() * exPerPrimary : 0.0;
+        if (!std::isfinite(price) || price <= 0.0)
+        {
+            result.complete = false;
             continue;
+        }
 
-        const double primaryValue = JsonValue(line, "primaryValue", 0.0);
+        result.items[item->second] = PriceInfo{ price };
+    }
 
-        if (primaryValue <= 0.0)
-            continue;
-
-        result.items[it->second] = PriceInfo{ primaryValue * exPerPrimary };
+    if (!lines->empty() && result.items.empty())
+    {
+        LOG_ERROR("PoeNinjaPriceProvider: no usable prices in a non-empty category");
+        return FailedTable();
     }
 
     LOG_INFO("PoeNinjaPriceProvider::ParseCategoryDump() parsed prices: " + std::to_string(result.items.size()));
